@@ -1,10 +1,11 @@
 // What the project the agent works in expects: the code framework, for
-// Flutter the asset folders it declares, for SwiftUI its asset catalog, and
-// for React its Tailwind version and public folder.
+// Flutter the asset folders it declares, for SwiftUI its asset catalog, for
+// Compose its app module, and for React its Tailwind version and public
+// folder.
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const FRAMEWORKS = ['react', 'html', 'flutter', 'swiftui'];
+export const FRAMEWORKS = ['react', 'html', 'flutter', 'swiftui', 'compose'];
 const DEFAULT_ASSETS = 'assets/figma';
 const DEFAULT_CATALOG = 'Assets.xcassets';
 // Folders never holding a project's own asset catalog.
@@ -50,12 +51,74 @@ export function isSwiftPackage(cwd = process.cwd()) {
   return top.includes('Package.swift') && !top.some((f) => XCODE.test(f));
 }
 
+const GRADLE_FILES = ['build.gradle.kts', 'build.gradle'];
+// A module that builds with Compose: the build feature, the Compose compiler
+// plugin or a Compose dependency (version catalog aliases included).
+const COMPOSE_BUILD = /\bcompose\s*(=\s*)?true\b|plugin\.compose"\)?(?![^\n]*apply\s+false)|plugins\.(kotlin\.)?compose\b(?![^\n]*apply\s+false)|androidx[.-]compose|compose[.-]bom/;
+const ANDROID_MODULE = /com\.android\.(application|library)["')]?(?![^\n]*apply\s+false)|plugins\.android\.(application|library)\b(?![^\n]*apply\s+false)/;
+
+/**
+ * The Compose module of [cwd]: [cwd] itself or a folder in it whose Gradle
+ * build applies the Android plugin and Compose, an app module first:
+ * { dir, namespace, res } with dir relative to [cwd] ('' for [cwd]), or
+ * null. Flutter and React Native apps keep an android/ folder of their own,
+ * so a top-level pubspec.yaml or package.json means no Compose module.
+ */
+export function composeModule(cwd = process.cwd()) {
+  const top = list(cwd);
+  if (top.includes('pubspec.yaml') || top.includes('package.json')) return null;
+  const dirs = ['', ...top.filter((f) => !f.startsWith('.') && !SKIPPED_DIRS.has(f) && f !== 'gradle')];
+  const found = [];
+  for (const dir of dirs) {
+    const file = GRADLE_FILES.map((f) => path.join(cwd, dir, f)).find((f) => fs.existsSync(f));
+    if (!file) continue;
+    const text = read(file);
+    if (!ANDROID_MODULE.test(text) || !COMPOSE_BUILD.test(text)) continue;
+    const namespace = (/\bnamespace\s*=?\s*["']([\w.]+)["']/.exec(text) || [])[1] || null;
+    found.push({ dir, namespace, res: path.posix.join(dir, 'src/main/res'), app: /application/.test((ANDROID_MODULE.exec(text) || [''])[0]) });
+  }
+  found.sort((a, b) => Number(b.app) - Number(a.app) || (a.dir === 'app' ? -1 : b.dir === 'app' ? 1 : 0) || a.dir.localeCompare(b.dir));
+  if (!found.length) return null;
+  const { app, ...module } = found[0];
+  return module;
+}
+
+/** Resource names (drawable, mipmap) the Compose module already has, as a set. */
+export function composeResources(cwd = process.cwd()) {
+  const module = composeModule(cwd);
+  const out = new Set();
+  if (!module) return out;
+  const res = path.join(cwd, module.res);
+  for (const dir of list(res)) {
+    if (!/^(drawable|mipmap)/.test(dir)) continue;
+    for (const f of list(path.join(res, dir))) out.add(f.replace(/\.[^.]+$/, '').replace(/\.9$/, ''));
+  }
+  return out;
+}
+
+/** The project's DesignSystem.kt, relative to [cwd], or null: the shallowest one outside test folders. */
+export function composeDesignSystemFile(cwd = process.cwd()) {
+  const found = [];
+  const walk = (dir, depth) => {
+    for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
+      const full = path.join(dir, e.name);
+      if (e.isFile() && e.name === 'DesignSystem.kt') found.push({ rel: path.relative(cwd, full), depth });
+      else if (e.isDirectory() && !SKIPPED_DIRS.has(e.name) && !e.name.startsWith('.') && depth < 9) walk(full, depth + 1);
+    }
+  };
+  walk(cwd, 1);
+  const aside = (f) => /[\\/](test|androidTest)[\\/]/.test(f.rel);
+  found.sort((a, b) => aside(a) - aside(b) || a.depth - b.depth || a.rel.localeCompare(b.rel));
+  return found.length ? found[0].rel : null;
+}
+
 /** The frameworks [said] names, in the order they are tested. */
 function namedFrameworks(said) {
   const out = [];
   if (/flutter|dart/.test(said)) out.push('flutter');
   if (/react.?native|expo|ionic|capacitor|cordova/.test(said)) out.push('react');
   if (/swiftui|\bswift\b|\bios\b|xcode|uikit|objective-?c/.test(said)) out.push('swiftui');
+  if (/compose|kotlin|android|\bkmp\b/.test(said)) out.push('compose');
   if (/\bhtml\b/.test(said) && !/react|next|vue|svelte|angular|jsx|tsx/.test(said)) out.push('html');
   if (/react|next|vue|svelte|angular|tailwind|javascript|typescript/.test(said)) out.push('react');
   return [...new Set(out)];
@@ -65,17 +128,19 @@ function namedFrameworks(said) {
 function projectFramework(cwd) {
   if (fs.existsSync(path.join(cwd, 'pubspec.yaml'))) return 'flutter';
   if (isSwiftProject(cwd)) return 'swiftui';
+  if (composeModule(cwd)) return 'compose';
   if (fs.existsSync(path.join(cwd, 'package.json'))) return 'react';
   // A static site: an index.html without a package.json.
   return fs.existsSync(path.join(cwd, 'index.html')) ? 'html' : null;
 }
 
 /**
- * 'flutter', 'swiftui', 'html' or 'react': the explicit [framework], then
- * the client's frameworks and languages (the project decides between
- * several), then FIGMA_LOCAL_MCP_FRAMEWORK, then the project's files (a
- * pubspec.yaml, a Swift package or Xcode project, a static site's
- * index.html without a package.json); React otherwise.
+ * 'flutter', 'swiftui', 'compose', 'html' or 'react': the explicit
+ * [framework], then the client's frameworks and languages (the project
+ * decides between several), then FIGMA_LOCAL_MCP_FRAMEWORK, then the
+ * project's files (a pubspec.yaml, a Swift package or Xcode project, an
+ * Android module built with Compose, a static site's index.html without a
+ * package.json); React otherwise.
  */
 export function detectFramework({ framework, clientFrameworks, clientLanguages } = {}, cwd = process.cwd()) {
   if (FRAMEWORKS.includes(framework)) return framework;
@@ -83,6 +148,7 @@ export function detectFramework({ framework, clientFrameworks, clientLanguages }
   // Cross-platform frameworks name iOS too: they decide.
   if (/flutter|dart/.test(said)) return 'flutter';
   if (/react.?native|expo|ionic|capacitor|cordova/.test(said)) return 'react';
+  if (/compose|jetpack/.test(said)) return 'compose';
   const named = namedFrameworks(said);
   const own = projectFramework(cwd);
   if (named.length === 1) return named[0];

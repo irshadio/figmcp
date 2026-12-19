@@ -19,15 +19,15 @@ const groups: { title: string; tools: Tool[] }[] = [
     tools: [
       {
         name: "get_design_context",
-        desc: "The main tool for design to code. Returns reference code (Flutter, SwiftUI, React + Tailwind or HTML + Tailwind), the assets it uses, a screenshot and the variables in the node. Large nodes return metadata instead of code unless forceCode is set.",
+        desc: "The main tool for design to code. Returns reference code (Flutter, SwiftUI, Jetpack Compose, React + Tailwind or HTML + Tailwind), the assets it uses, a screenshot and the variables in the node. Large nodes return metadata instead of code unless forceCode is set.",
         args: [
           node,
-          ["framework", "react, html, flutter or swiftui. Default: from the client, then FIGMA_LOCAL_MCP_FRAMEWORK, then the project (pubspec.yaml, Package.swift or an Xcode project, or a static site)."],
+          ["framework", "react, html, flutter, swiftui or compose. Default: from the client, then FIGMA_LOCAL_MCP_FRAMEWORK, then the project (pubspec.yaml, Package.swift or an Xcode project, an Android module built with Compose, or a static site)."],
           ["clientLanguages", 'Comma separated languages of the client, e.g. "dart" or "swift".'],
-          ["clientFrameworks", 'Comma separated frameworks of the client, e.g. "flutter" or "swiftui".'],
+          ["clientFrameworks", 'Comma separated frameworks of the client, e.g. "flutter", "swiftui" or "jetpack compose".'],
           ["screen", "Draw the node as a phone screen that fills the screen and scrolls when tall (default: portrait frames 300-480 wide)."],
           ["screenUtil", "Flutter: write lengths with flutter_screenutil (.w, .h, .r, .sp). Default: when pubspec.yaml depends on flutter_screenutil."],
-          ["assetsDir", "Folder of the assets in the code. Flutter: from pubspec.yaml; SwiftUI: the asset catalog (default: the project's *.xcassets); React: public/figma; HTML: assets/figma."],
+          ["assetsDir", "Folder of the assets in the code. Flutter: from pubspec.yaml; SwiftUI: the asset catalog (default: the project's *.xcassets); Compose: the module's res folder; React: public/figma; HTML: assets/figma."],
           ["exactLineHeights", "SwiftUI: set Figma's default line heights too, so text matches the design to the pixel (default: true)."],
           ["excludeScreenshot", "Leave the screenshot out of the response."],
           ["forceCode", "Always return code, even for very large nodes."],
@@ -61,12 +61,12 @@ const groups: { title: string; tools: Tool[] }[] = [
       },
       {
         name: "verify_code",
-        desc: "Check Flutter, SwiftUI, React or HTML code against the design: renders it at 2x (Flutter with flutter test, SwiftUI in the iOS simulator, React and HTML in headless Chrome with Tailwind) and compares the render with Figma's own. Returns compiler, analyzer or runtime errors, broken images, the share of differing pixels and a diff image. With file, it checks your widget, view, component or page inside your project; without it, the generated reference code, layer by layer. Every result has a coverage block: what was checked, and per control the states, keyboard and screen-reader behaviour that were not. React and HTML runs also report the Tab order, missing focus indicators, keyboard activation and accessible names.",
+        desc: "Check Flutter, SwiftUI, Compose, React or HTML code against the design: renders it at 2x (Flutter with flutter test, SwiftUI in the iOS simulator, Compose with Paparazzi, React and HTML in headless Chrome with Tailwind) and compares the render with Figma's own. Returns compiler, analyzer or runtime errors, broken images, the share of differing pixels and a diff image. With file, it checks your widget, view, component or page inside your project; without it, the generated reference code, layer by layer. Every result has a coverage block: what was checked, and per control the states, keyboard and screen-reader behaviour that were not. React and HTML runs also report the Tab order, missing focus indicators, keyboard activation and accessible names.",
         args: [
           node,
-          ["framework", "flutter, swiftui, react or html (default: from the file, then the client and the project)."],
-          ["file", "Flutter: the .dart file under lib/. SwiftUI: the .swift file with the view. React: a .jsx or .tsx component. HTML: an .html page."],
-          ["widget", "Flutter: the widget class in file. SwiftUI: the view struct (default: the first one)."],
+          ["framework", "flutter, swiftui, compose, react or html (default: from the file, then the client and the project)."],
+          ["file", "Flutter: the .dart file under lib/. SwiftUI: the .swift file with the view. Compose: the .kt file with the @Composable function. React: a .jsx or .tsx component. HTML: an .html page."],
+          ["widget", "Flutter: the widget class in file. SwiftUI: the view struct (default: the first one). Compose: the first @Composable function without arguments is used."],
           ["css", "React and HTML: a stylesheet to load, e.g. the one with the design tokens."],
           ["tailwind", "React and HTML: Tailwind 3 or 4 (default: the project's, else 4)."],
           ["viewport", 'Lay the code out on a screen of this size, e.g. "360x780", and report overflows with the render.'],

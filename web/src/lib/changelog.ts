@@ -2,6 +2,17 @@ export type Release = { version: string | null; title?: string; notes: { type: "
 
 export const releases: Release[] = [
   {
+    version: "1.9.0",
+    notes: [
+      { type: "new", text: "Jetpack Compose output: Android modules built with Compose get composables with Rows, Columns and FlowRows from auto layout, constraints in Boxes, selection state, text fields, and taps handed to a sealed action type. Phone frames are screens that scroll, keep pinned bars in place and leave room for the system bars." },
+      { type: "new", text: "Compose: SVGs become vector drawables, image fills and rasterized layers become drawable resources named clear of the module's own, and fonts are listed for res/font. Tokens, fonts and text styles go in a DesignSystem.kt that later screens merge into instead of replacing." },
+      { type: "new", text: "Compose: items built the same way are one loop over a list of what differs between them (texts, images, icons), and tapped items pass their index. Tapped icons carry a contentDescription for TalkBack." },
+      { type: "new", text: "verify_code checks Compose: the generated code, or a composable of your project, compiled with Gradle and rendered with Paparazzi at the design size, then compared with Figma's render layer by layer and pixel by pixel. Needs JDK 17+ and the Android SDK, no emulator." },
+      { type: "improved", text: "Flutter: screens share the controls planning Compose uses, with selection state, text fields, swap buttons and taps handed to an action type, and labels that meet a larger font end in an ellipsis instead of drawing over their neighbours." },
+      { type: "fixed", text: "npm test runs on Node 22 and later, and the Flutter analyzer check no longer flags the Material import Flutter 3.50 deprecated; the generated code keeps it for older releases." },
+    ],
+  },
+  {
     version: "1.8.2",
     notes: [
       { type: "improved", text: "Coverage says when the code draws a control as a plain element: a button, tab row or field the design has but the code renders as a div, which keyboard and screen-reader users cannot use." },

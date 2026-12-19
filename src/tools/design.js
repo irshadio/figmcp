@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { listMappings, lookup } from '../connect.js';
+import { mergeDesignSystem as mergeKotlinDesignSystem } from '../codegen/compose/design-system.js';
+import { fontResource, toCompose } from '../codegen/compose/index.js';
 import { toFlutter } from '../codegen/flutter/index.js';
 import { toHtmlTailwind } from '../codegen/html.js';
 import { boundedMetadataXml } from '../codegen/metadata.js';
@@ -11,10 +13,10 @@ import { countNodes, toReactTailwind } from '../codegen/react.js';
 import { mergeDesignSystem } from '../codegen/swiftui/design-system.js';
 import { toSwiftUI } from '../codegen/swiftui/index.js';
 import { systemUi } from '../codegen/system-ui.js';
-import { projectFontFaces } from '../fonts.js';
+import { olderReleases, projectFontFaces } from '../fonts.js';
 import {
-  assetCatalog, designSystemFile, detectFramework, flutterAssetDirs, FRAMEWORKS, isSwiftPackage, reactAssetDir,
-  tailwindVersion, usesScreenUtil,
+  assetCatalog, composeDesignSystemFile, composeModule, composeResources, designSystemFile, detectFramework,
+  flutterAssetDirs, FRAMEWORKS, isSwiftPackage, reactAssetDir, tailwindVersion, usesScreenUtil,
 } from '../project.js';
 import { ASSETS, imageExt, saveAsset, snapshotSummary } from '../store.js';
 import {
@@ -78,6 +80,27 @@ const SWIFTUI_GUIDANCE =
   'stack at accessibility sizes. Fixed sizes stay as designed: check narrow phones. Merge DesignSystem.swift into ' +
   'the target once (later screens return the project\'s file with what it lacks added). Keep the #Preview, check the result with verify_code or against the screenshot.';
 
+const COMPOSE_GUIDANCE =
+  'IMPORTANT: the code above is reference Jetpack Compose generated from the design. Adapt it to the project (its ' +
+  'theme, components, navigation and state) instead of pasting it. Values are exact, in dp and sp at the design size: ' +
+  'sizes, spacing, radii, colours, fonts and line heights (DesignLineHeight centres glyphs in Figma\'s line boxes; ' +
+  'textBox keeps a line height smaller than the font\'s; DesignTextMotion keeps glyphs at Figma\'s unhinted positions, ' +
+  'set it to TextMotion.Static for hinted text). ' +
+  'Text is BasicText with the whole style, so no theme text ' +
+  'style leaks in: swap it for the app\'s Text and typography where they match. DesignTokens holds each design ' +
+  'variable used by its Figma name and AppTextStyles each Figma text style: map them to the app\'s theme. Auto-layout ' +
+  'frames are Rows, Columns and FlowRows; other frames are Boxes whose children are aligned and offset by their ' +
+  'Figma constraints. Items built the same way are a loop over a private list of what differs between them: feed it ' +
+  'from the app\'s data, and use a LazyColumn or LazyRow when the list is long. Large sections are composables of their ' +
+  'own, which keeps each function under the JVM method size limit. Taps call onAction with the screen\'s action type; ' +
+  'icons that are tapped carry a contentDescription, and Compose widens their touch area to 48dp. Text is literal: ' +
+  'move it to string resources. A phone-sized frame is drawn as a screen: it fills the screen, keeps the shortest height its layers fit ' +
+  'on a shorter screen and scrolls, and keeps the layers Figma fixes when scrolling on top; sections that span the ' +
+  'width stretch. Other fixed sizes stay as designed, so check narrow phones and large font sizes. Layers listed as ' +
+  'system UI belong to the phone: leave them out and keep their room with WindowInsets (enableEdgeToEdge). Write the ' +
+  'resources and fonts listed, merge DesignSystem.kt into the module once (later screens return the project\'s file ' +
+  'with what it lacks added), keep the @Preview, and check the result with verify_code or against the screenshot.';
+
 // Blocks a response can lose first when it is too long, most expendable first.
 const EXPENDABLE = [
   [/^These variables and styles are used in the design:/, 'The variables used are in DesignTokens in the code; call get_variable_defs for all of them.'],
@@ -126,10 +149,15 @@ function fontFileName(family, weight) {
 function sharedDetails(result, tree) {
   const out = [];
   if (result.screen) {
-    out.push(text(`${result.className || result.structName} is drawn as a phone screen: it fills the screen` +
+    out.push(text(`${result.className || result.structName || result.functionName} is drawn as a phone screen: it fills the screen` +
       `${result.scrolls ? ' and scrolls (the design is taller than a phone)' : ', and scrolls on a phone too short for its layers'}.`));
   }
   out.push(systemUiBlock(tree));
+  const older = Object.entries(olderReleases(tree));
+  if (older.length) {
+    out.push(text(`Figma draws ${older.map(([family, r]) => `${family} from release ${r.version} (${r.url})`).join(', ')}: ` +
+      'ship those files, as the current release from Google Fonts is spaced differently and the text will not match the design.'));
+  }
   if (result.connected.length) {
     out.push(text('Mapped components used (Code Connect). Their exact look is in the design: call ' +
       'get_design_context with disableCodeConnect: true on the instance id when the ' +
@@ -268,6 +296,54 @@ function swiftuiDetails(result, tree, catalog, pkg = false) {
   return [...out, ...sharedDetails(result, tree)];
 }
 
+/** The Compose response blocks after the code: resources, fonts, design system, then the shared notes. */
+function composeDetails(result, tree, module, resDir) {
+  const out = [];
+  const entries = Object.entries(result.resources);
+  if (entries.length) {
+    const files = entries.map(([res, file]) => [path.posix.join(resDir, res), file.content !== undefined
+      ? path.join(ASSETS, saveAsset(file.content, 'xml')) : file.source]);
+    const dirs = [...new Set(files.map(([file]) => path.posix.dirname(file)))];
+    const copy = [`mkdir -p ${dirs.map(shellQuote).join(' ')}`, ...files.map(([file, source]) => `cp ${shellQuote(source)} ${shellQuote(file)}`)].join('\n');
+    out.push(text('Resources used in the code (R.drawable.<name>): vectors are converted from the SVGs to vector drawables, ' +
+      `layers shipped as 2x images go to drawable-xhdpi and image fills to drawable-nodpi; names the module already has were avoided:\n\n${copy}`));
+  }
+  const fonts = Object.entries(result.fonts);
+  if (fonts.length) {
+    out.push(text(`Fonts used: put each face in ${path.posix.join(resDir, 'font')} under the name DesignFonts gives it (a variable font ` +
+      'file can stand for every weight; Compose sets its weight axis):\n' +
+      fonts.map(([family, weights]) => `- ${family}: ${weights.map((w) => `${w} -> R.font.${fontResource(family, w)}`).join(', ')}`).join('\n')));
+  }
+  if (result.systemFonts.length) {
+    out.push(text(`Text in ${result.systemFonts.join(', ')} (Apple's system fonts) uses Android's system font, FontFamily.Default.`));
+  }
+  if (result.shared) {
+    const file = composeDesignSystemFile();
+    const merged = file ? mergeKotlinDesignSystem(fs.readFileSync(file, 'utf8'), result.shared) : null;
+    if (!merged) {
+      out.push(text('Shared design system (DesignSystem.kt) the screen needs: DesignTokens, DesignFonts, AppTextStyles and ' +
+        `the helpers it uses. Add it to the module${module && module.namespace ? ` in package ${module.namespace}` : ''} once. The next block is the file.`));
+      out.push(text(result.shared));
+    } else if (!merged.added.length) {
+      out.push(text(`The project's ${file} already declares everything this screen uses from the design system.` +
+        (merged.conflicts.length ? ` It differs from the design in: ${merged.conflicts.join('; ')}.` : '')));
+    } else {
+      const conflicts = merged.conflicts.length ? ` Kept as the project has them (they differ from the design): ${merged.conflicts.join('; ')}.` : '';
+      if (merged.text.length <= DESIGN_SYSTEM_CHARS) {
+        out.push(text(`The project's ${file} lacks ${merged.added.join(', ')}. The next block is that file with them added; ` +
+          `the rest of it is unchanged, so write it over the file.${conflicts}`));
+        out.push(text(merged.text));
+      } else {
+        out.push(text(`The project's ${file} lacks ${merged.added.join(', ')}. Add the next block to it: imports at the top, ` +
+          `members into the object each comment names, other declarations at the end of the file.${conflicts}`));
+        out.push(text(merged.patch));
+      }
+    }
+  }
+  out.push(text('The code needs Compose 1.9 or later (the Compose BOM 2025.08.00 or later), for Modifier.dropShadow and innerShadow.'));
+  return [...out, ...sharedDetails(result, tree)];
+}
+
 /** The phone's own layers (status bar, home indicator) in the design, or null. */
 function systemUiBlock(tree) {
   const chrome = systemUi(tree);
@@ -376,7 +452,8 @@ export function registerDesignTools(server, bridge, source) {
     description:
       'Get design context for a Figma node — the primary tool for design-to-code ' +
       'workflows. Returns reference code (Flutter widgets for Flutter projects, ' +
-      'SwiftUI views for Swift packages and Xcode projects, HTML + Tailwind for static sites, React + Tailwind ' +
+      'SwiftUI views for Swift packages and Xcode projects, Jetpack Compose for Android modules built with Compose, ' +
+      'HTML + Tailwind for static sites, React + Tailwind ' +
       'otherwise), the assets it uses, a screenshot and the variables in the ' +
       'node. SwiftUI code comes with a Structure block naming what each part ' +
       'is (tab bar, segmented control, chips, carousel, grid, buttons, fields) ' +
@@ -389,11 +466,12 @@ export function registerDesignTools(server, bridge, source) {
       nodeId: nodeIdSchema.optional(),
       fileKey: fileKeySchema,
       framework: z.enum(FRAMEWORKS).optional().describe(
-        'Code to generate: react, html, flutter or swiftui. Default: from clientFrameworks / clientLanguages, ' +
+        'Code to generate: react, html, flutter, swiftui or compose. Default: from clientFrameworks / clientLanguages, ' +
         'else FIGMA_LOCAL_MCP_FRAMEWORK, else flutter when the project has a pubspec.yaml, swiftui when it has a ' +
-        'Package.swift, .xcodeproj or .xcworkspace, html for a static site (index.html without package.json), else react.'),
-      clientLanguages: z.string().optional().describe('Comma separated languages of the client, e.g. "dart" or "swift" (picks the framework).'),
-      clientFrameworks: z.string().optional().describe('Comma separated frameworks of the client, e.g. "flutter" or "swiftui" (picks the framework).'),
+        'Package.swift, .xcodeproj or .xcworkspace, compose for an Android module built with Compose, html for a ' +
+        'static site (index.html without package.json), else react.'),
+      clientLanguages: z.string().optional().describe('Comma separated languages of the client, e.g. "dart", "swift" or "kotlin" (picks the framework).'),
+      clientFrameworks: z.string().optional().describe('Comma separated frameworks of the client, e.g. "flutter", "swiftui" or "jetpack compose" (picks the framework).'),
       screen: z.boolean().optional().describe(
         'Draw the node as a phone screen that fills the screen and scrolls when tall (default: portrait frames 300-480 wide).'),
       page: z.boolean().optional().describe(
@@ -402,7 +480,7 @@ export function registerDesignTools(server, bridge, source) {
       assetsDir: z.string().optional().describe(
         'Folder of the asset files in the code. Flutter default: the svg/png/images folders of the project\'s ' +
         'pubspec.yaml, else assets/figma. SwiftUI: the asset catalog to add image sets to (default: the project\'s ' +
-        '*.xcassets, else Assets.xcassets). React default: public/figma (static/figma for SvelteKit), loaded by URL ' +
+        '*.xcassets, else Assets.xcassets). Compose: the res folder (default: the app module\'s src/main/res). React default: public/figma (static/figma for SvelteKit), loaded by URL ' +
         '(/figma/name.svg). HTML default: assets/figma, relative to the page.'),
       screenUtil: z.boolean().optional().describe(
         'Flutter: write lengths with flutter_screenutil (.w, .h, .r, .sp) so the layout scales from the design size ' +
@@ -462,6 +540,14 @@ export function registerDesignTools(server, bridge, source) {
           connect, screen, variableModes: node.variableModes, exactLineHeights: args.exactLineHeights ?? true, fontFaces: projectFontFaces(),
         });
         out = [text(result.code), ...swiftuiDetails(result, node.tree, catalog, isSwiftPackage())];
+      } else if (framework === 'compose') {
+        const module = composeModule();
+        const resDir = (assetsDir || (module ? module.res : 'app/src/main/res')).replace(/^\.?\/+|\/+$/g, '');
+        const taken = composeResources();
+        const result = toCompose(node.tree, fileResolver(node.images), {
+          connect, screen, packageName: module && module.namespace, taken: (name) => taken.has(name),
+        });
+        out = [text(result.code), ...composeDetails(result, node.tree, module, resDir)];
       } else if (framework === 'html') {
         const dir = (assetsDir || 'assets/figma').replace(/^\.?\/+|\/+$/g, '');
         const result = toHtmlTailwind(node.tree, fileResolver(node.images), { screen, page, assetDir: dir });
@@ -497,7 +583,7 @@ export function registerDesignTools(server, bridge, source) {
     if (vars && vars.source === 'live' && Object.keys(vars.defs).length) {
       out.push(text(`These variables and styles are used in the design:\n${JSON.stringify(vars.defs, null, 2)}`));
     }
-    out.push(text(`${{ flutter: FLUTTER_GUIDANCE, swiftui: SWIFTUI_GUIDANCE }[framework]
+    out.push(text(`${{ flutter: FLUTTER_GUIDANCE, swiftui: SWIFTUI_GUIDANCE, compose: COMPOSE_GUIDANCE }[framework]
       || guidance({ tailwind: tailwindVersion(), html: framework === 'html' })} ${VERIFY_HANDOFF}`));
     out = withinBudget(out, RESPONSE_CHARS);
     // A node too large to render still gets its code.

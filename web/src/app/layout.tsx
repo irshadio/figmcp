@@ -24,6 +24,7 @@ export const metadata: Metadata = {
     "figma mcp server",
     "figma to flutter",
     "figma to swiftui",
+    "figma to jetpack compose",
     "figma to code",
     "figma to react",
     "figma to tailwind",

@@ -127,3 +127,31 @@ export function projectFontFaces() {
   cached = { cwd, at: Date.now(), map };
   return map;
 }
+
+/**
+ * Families Figma draws from an older release than Google Fonts serves, told
+ * apart by an axis only that release has. Inter 3 has a slant axis; Inter 4,
+ * spaced wider at text sizes, replaced it with optical size.
+ */
+export const OLDER_RELEASES = {
+  Inter: {
+    axis: 'slnt', version: '3.19', folder: 'Inter Desktop', files: /^Inter-[A-Za-z]+\.otf$/,
+    url: 'https://github.com/rsms/inter/releases/download/v3.19/Inter-3.19.zip',
+  },
+};
+
+/** { family: release } for the families [tree] sets in an older release. */
+export function olderReleases(tree) {
+  const out = {};
+  const walk = (n) => {
+    if (!n || n.visible === false) return;
+    for (const s of n.segments || []) {
+      const font = s.fontName || {};
+      const release = OLDER_RELEASES[font.family];
+      if (release && font.variationSettings && release.axis in font.variationSettings) out[font.family] = release;
+    }
+    (n.children || []).forEach(walk);
+  };
+  walk(tree);
+  return out;
+}

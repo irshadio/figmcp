@@ -1,5 +1,6 @@
 // Font files for the render checks: found by family in font folders, or
 // downloaded from Google Fonts into the data folder.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,6 +156,29 @@ export async function fetchVariableFont(family) {
   }
 }
 
+/** The folder holding [family]'s files from an older [release], downloaded when missing (or null). */
+export async function fetchOlderRelease(family, release, { download = true } = {}) {
+  const dir = path.join(FONT_CACHE, `${family.replace(/[^A-Za-z0-9]+/g, '_')}_${release.version}`);
+  const has = () => fs.existsSync(dir) && fs.readdirSync(dir).some((f) => release.files.test(f));
+  if (has()) return dir;
+  if (!download) return null;
+  const res = await fetch(release.url, { signal: AbortSignal.timeout(120000) });
+  if (!res.ok) throw new Error(`${release.url} answered ${res.status}`);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'font-release-'));
+  try {
+    const zip = path.join(tmp, 'release.zip');
+    fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
+    const unzip = spawnSync('unzip', ['-q', '-o', zip, '-d', tmp]);
+    if (unzip.status !== 0 && spawnSync('tar', ['-xf', zip, '-C', tmp]).status !== 0) throw new Error('could not unpack the release');
+    const from = path.join(tmp, release.folder);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(from).filter((n) => release.files.test(n))) fs.copyFileSync(path.join(from, f), path.join(dir, f));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  return has() ? dir : null;
+}
+
 /** The variable font files of [family] among [files]. */
 function variableFiles(family, files) {
   const key = norm(family);
@@ -168,7 +192,21 @@ function variableFiles(family, files) {
  * Families in [variable] (their design sets axes such as optical size) use
  * a variable font, which honours those axes.
  */
-export async function resolveFonts(used, dirs, { fetch: download = false, exts, variable = new Set() } = {}) {
+export async function resolveFonts(used, dirs, { fetch: download = false, exts, variable = new Set(), older = {} } = {}) {
+  // Families Figma draws from an older release use that release's files.
+  const pinned = {};
+  used = [...used];
+  for (const [family, release] of Object.entries(older)) {
+    if (!used.includes(family)) continue;
+    try {
+      const dir = await fetchOlderRelease(family, release, { download });
+      const hit = dir ? familyFiles(family, fontFiles([dir], exts)) : [];
+      if (hit.length) pinned[family] = hit;
+    } catch (e) {
+      process.stderr.write(`could not download ${family} ${release.version}: ${e.message}\n`);
+    }
+  }
+  used = used.filter((f) => !pinned[f]);
   const all = () => fontFiles([...dirs, ...SYSTEM_FONTS, FONT_CACHE], exts);
   let files = all();
   if (download) {
@@ -203,5 +241,5 @@ export async function resolveFonts(used, dirs, { fetch: download = false, exts, 
     const hit = vf.length ? vf : familyFiles(family, files);
     if (hit.length) out[family] = hit;
   }
-  return out;
+  return { ...out, ...pinned };
 }

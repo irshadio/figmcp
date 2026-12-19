@@ -31,7 +31,8 @@ import { pathToFileURL } from 'node:url';
 import { toFlutter } from '../src/codegen/flutter/index.js';
 import { DATA_DIR, imageExt } from '../src/store.js';
 import { compareBoxes, expectedBoxes, families, loadDesign, pixelDiff } from './compare.js';
-import { FONT_CACHE, SYSTEM_FONTS, familyFiles, fetchGoogleFont, fontFiles } from './fonts.js';
+import { olderReleases } from '../src/fonts.js';
+import { resolveFonts } from './fonts.js';
 
 const HARNESS_DIR = path.join(DATA_DIR, 'flutter-check');
 let HARNESS = HARNESS_DIR;
@@ -40,6 +41,13 @@ const ASSET_DIR = 'assets/check';
 const SHELL = process.platform === 'win32';
 // Below the 10 minutes verify_code waits, so the run cleans up first.
 const TEST_TIMEOUT = 540000;
+const EMOJI_FAMILY = 'EmojiFallback';
+const EMOJI_FONTS = [
+  '/System/Library/Fonts/Apple Color Emoji.ttc',
+  '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf',
+  '/usr/share/fonts/noto/NotoColorEmoji.ttf',
+  'C:\\Windows\\Fonts\\seguiemj.ttf',
+];
 
 function args(argv) {
   const out = { fonts: [], target: null };
@@ -127,6 +135,7 @@ import 'dart:ui' as ui;
 
 __IMPORTS__
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -166,15 +175,19 @@ void main() {
             devicePixelRatio: 2,
             padding: EdgeInsets.only(top: padding[0].toDouble(), bottom: padding[1].toDouble()),
           ),
-          child: Directionality(
+          child: Localizations(
+            locale: const Locale('en'),
+            delegates: const [DefaultMaterialLocalizations.delegate, DefaultWidgetsLocalizations.delegate],
+            child: Directionality(
             textDirection: TextDirection.ltr,
             child: DefaultTextStyle(
-              style: const TextStyle(color: Color(0xFF000000)),
+              style: const TextStyle(color: Color(0xFF000000), fontFamilyFallback: ['EmojiFallback']),
               child: Align(
                 alignment: Alignment.topLeft,
                 child: RepaintBoundary(key: boundary, child: __WIDGET__),
               ),
             ),
+          ),
           ),
         ),
       );
@@ -236,7 +249,9 @@ export function analyze(flutter, file = 'lib/design.dart', dir = HARNESS) {
     const m = pattern.exec(line);
     if (m) issues.push({ severity: m[1], message: m[2], line: Number(m[3]), code: m[5] });
   }
-  return issues;
+  // Flutter 3.50 moved Material to package:material_ui; the code keeps the
+  // import older releases still need.
+  return issues.filter((i) => !(i.code === 'deprecated_member_use' && /package:flutter\/material\.dart/.test(i.message)));
 }
 
 const PROJECT_TEST = 'test/figmcp_check_test.dart';
@@ -307,8 +322,8 @@ async function main() {
   } else if (opts.code) {
     code = fs.readFileSync(opts.code, 'utf8');
     plainCode = code;
-    className = (/class (\w+) extends StatelessWidget/.exec(code) || [])[1];
-    if (!className) throw new Error(`${opts.code} has no StatelessWidget class`);
+    className = (/class (\w+) extends State(?:less|ful)Widget/.exec(code) || [])[1];
+    if (!className) throw new Error(`${opts.code} has no widget class`);
     const mapping = opts.assets ? JSON.parse(fs.readFileSync(opts.assets, 'utf8')) : {};
     for (const [asset, file] of Object.entries(mapping)) assetFiles[asset] = fs.readFileSync(file);
   } else {
@@ -360,27 +375,15 @@ async function main() {
     fs.writeFileSync(path.join(HARNESS, 'lib', 'design.dart'), code);
   }
 
-  // Fonts: the given folders, the system folders, and the download cache.
+  // Fonts: the given folders, the system folders, and the download cache;
+  // families Figma draws from an older release use that release's files.
   const used = [...families(tree)];
-  if (opts.fetchFonts) {
-    for (const family of used) {
-      if (!familyFiles(family, fontFiles([...opts.fonts, ...(opts.project ? [path.join(path.resolve(opts.project), 'assets', 'fonts')] : []),
-        ...SYSTEM_FONTS, FONT_CACHE])).length) {
-        try {
-          await fetchGoogleFont(family);
-        } catch (e) {
-          process.stderr.write(`could not download ${family}: ${e.message}\n`);
-        }
-      }
-    }
-  }
   const fontDirs = [...opts.fonts, ...(project ? [path.join(project.dir, 'assets', 'fonts')] : [])];
-  const files = fontFiles([...fontDirs, ...SYSTEM_FONTS, FONT_CACHE]);
-  const fonts = {};
-  for (const family of used) {
-    const hit = familyFiles(family, files);
-    if (hit.length) fonts[family] = hit;
-  }
+  const fonts = await resolveFonts(used, fontDirs, { fetch: Boolean(opts.fetchFonts), older: olderReleases(tree) });
+
+  // A phone falls back to its emoji font for emoji; the test renderer only knows the fonts it loads.
+  const emoji = EMOJI_FONTS.find((f) => fs.existsSync(f));
+  if (emoji) fonts[EMOJI_FAMILY] = [emoji];
 
   const boxes = expectedBoxes(tree);
   const [width, height] = opts.viewport || [tree.width, tree.height];

@@ -10,7 +10,7 @@
 </h1>
 
 <p><strong>Design and code, locally.</strong><br>
-Turn Figma frames into Flutter and React code, and let your coding agent design in Figma.<br>
+Turn Figma frames into Flutter, SwiftUI, Jetpack Compose and React code, and let your coding agent design in Figma.<br>
 No Figma API calls. No rate limits.</p>
 
 <p>
@@ -37,7 +37,7 @@ No Figma API calls. No rate limits.</p>
 
 figmcp is a local MCP server that gives your coding agent the Figma file you have open in Figma Desktop. A development plugin streams the file to a server on your machine over localhost, so reads never touch the Figma REST API: no access token, no quota, no rate limit.
 
-- **Design to code.** Flutter widgets for Flutter projects, SwiftUI views for Swift packages and Xcode projects, HTML + Tailwind for static sites, React + Tailwind for everything else, with the assets and a screenshot to compare against.
+- **Design to code.** Flutter widgets for Flutter projects, SwiftUI views for Swift packages and Xcode projects, Jetpack Compose for Android modules, HTML + Tailwind for static sites, React + Tailwind for everything else, with the assets and a screenshot to compare against.
 - **Design in Figma.** The agent creates and edits frames in the open file with Figma plugin API scripts, one undo step per script.
 - **Your components.** Map design components to code components with Code Connect.
 - **Works offline.** Read saved snapshots when the plugin is closed.
@@ -89,7 +89,7 @@ build this frame as a React component with Tailwind, using our existing Button
 compare your screen with the Figma screenshot and fix the differences
 ```
 
-Projects with a `pubspec.yaml` get **Flutter** widgets, and SVGs and images are saved into the asset folders the pubspec declares. Projects with a `Package.swift`, `.xcodeproj` or `.xcworkspace` get **SwiftUI** views built as a production screen would be (Buttons, selection state with a sliding indicator, snapping carousels, grids, pinned bars, Dynamic Type), with image sets for the asset catalog and a Structure block naming what each part is. Static sites get **HTML + Tailwind**, and everything else gets **React + Tailwind**. React output uses the real font families, declares the design's variables as CSS (with a Tailwind 4 `@theme`), writes repeated items as data with `.map()` and names reused text styles, names assets after their layers with copy commands for `public/figma`, turns prototype taps, layer names and placeholders into buttons, links, landmarks and inputs, draws phone frames as screens that fill the viewport and desktop frames as pages whose full-width sections stretch. Its classes work in Tailwind 3.4 and 4. The code is a reference that your agent adapts to your project. [More →](https://figmcp.web.app/docs/design-to-code)
+Projects with a `pubspec.yaml` get **Flutter** widgets, and SVGs and images are saved into the asset folders the pubspec declares. Projects with a `Package.swift`, `.xcodeproj` or `.xcworkspace` get **SwiftUI** views built as a production screen would be (Buttons, selection state with a sliding indicator, snapping carousels, grids, pinned bars, Dynamic Type), with image sets for the asset catalog and a Structure block naming what each part is. Android modules built with Compose get **Jetpack Compose** composables: Rows, Columns and FlowRows from auto layout, repeated items as a loop over data, selection state, text fields, taps handed to a sealed action type, screens that scroll with pinned bars and insets for the system bars, vector drawables converted from the SVGs, image resources, fonts for `res/font`, and a `DesignSystem.kt` with the design's tokens and text styles that later screens merge into. Static sites get **HTML + Tailwind**, and everything else gets **React + Tailwind**. React output uses the real font families, declares the design's variables as CSS (with a Tailwind 4 `@theme`), writes repeated items as data with `.map()` and names reused text styles, names assets after their layers with copy commands for `public/figma`, turns prototype taps, layer names and placeholders into buttons, links, landmarks and inputs, draws phone frames as screens that fill the viewport and desktop frames as pages whose full-width sections stretch. Its classes work in Tailwind 3.4 and 4. The code is a reference that your agent adapts to your project. [More →](https://figmcp.web.app/docs/design-to-code)
 
 ### Design in Figma
 
@@ -140,12 +140,12 @@ Step-by-step for each client, on macOS and Windows: [figmcp.web.app/docs/configu
 
 | Tool | What it does |
 | --- | --- |
-| `get_design_context` | Reference code (Flutter, SwiftUI, React + Tailwind or HTML + Tailwind), assets, a screenshot and variables for a node. The main tool. |
+| `get_design_context` | Reference code (Flutter, SwiftUI, Jetpack Compose, React + Tailwind or HTML + Tailwind), assets, a screenshot and variables for a node. The main tool. |
 | `get_metadata` | Layer tree as XML: ids, types, names, positions and sizes. |
 | `get_screenshot` | PNG of a node or the selection. |
 | `get_variable_defs` | Variables and styles used by a node, resolved for its mode. |
 | `download_assets` | Exported renders, original image fills and vector SVGs. |
-| `verify_code` | Render Flutter code with `flutter test`, SwiftUI in the iOS simulator, or React or HTML + Tailwind in headless Chrome, and compare it with Figma's render: errors, layout mismatches, differing pixels and a diff image. Every result lists what the check did not cover (states, keyboard and screen-reader behaviour per control) for the agent to hand back. |
+| `verify_code` | Render Flutter code with `flutter test`, SwiftUI in the iOS simulator, Jetpack Compose with Paparazzi (JDK 17+ and the Android SDK, no emulator), or React or HTML + Tailwind in headless Chrome, and compare it with Figma's render: errors, layout mismatches, differing pixels and a diff image. Every result lists what the check did not cover (states, keyboard and screen-reader behaviour per control) for the agent to hand back. |
 | `use_figma` | Run Figma plugin API scripts to create and edit designs. |
 | `search_design_system` | Components (with properties and variants), styles and variables of the open file, to reuse while designing. |
 | `place_image` | Put a local PNG, JPG, GIF or SVG into the open file, as a new layer or a layer's fill. |
@@ -205,7 +205,7 @@ npm test
 | --- | --- |
 | `bin/`, `src/` | The MCP server, plugin bridge and code generators |
 | `plugin/` | The Figma development plugin |
-| `tools/` | Visual and Flutter checks for generated code |
+| `tools/` | Visual, Flutter, SwiftUI and Compose checks for generated code |
 | `test/` | Tests (`node --test`) |
 | `web/` | The website and docs ([figmcp.web.app](https://figmcp.web.app)), Next.js on Firebase Hosting |
 

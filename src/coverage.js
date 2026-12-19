@@ -97,8 +97,9 @@ const WEB = {
 };
 
 const NATIVE = (platform) => {
-  const reader = platform === 'swiftui' ? 'VoiceOver' : 'TalkBack and VoiceOver';
-  const keyboard = platform === 'swiftui' ? 'Full Keyboard Access focus' : 'keyboard focus (desktop, web, hardware keyboards)';
+  const reader = platform === 'swiftui' ? 'VoiceOver' : platform === 'compose' ? 'TalkBack' : 'TalkBack and VoiceOver';
+  const keyboard = platform === 'swiftui' ? 'Full Keyboard Access focus'
+    : platform === 'compose' ? 'keyboard and D-pad focus' : 'keyboard focus (desktop, web, hardware keyboards)';
   return {
     action: {
       states: ['pressed', 'disabled', 'loading', 'focus'],
@@ -265,7 +266,7 @@ export function coverage(tree, run) {
 
   const screen = ['dark mode'];
   if (!run.viewport) screen.push(`widths other than ${Math.round(tree.width)}`);
-  if (!run.dynamicType) screen.push(framework === 'swiftui' ? 'other Dynamic Type sizes' : web ? 'browser zoom and larger text' : 'larger text scale');
+  if (!run.dynamicType) screen.push(framework === 'swiftui' ? 'other Dynamic Type sizes' : framework === 'compose' ? 'other font scales' : web ? 'browser zoom and larger text' : 'larger text scale');
   screen.push('right-to-left languages', web ? 'reduced motion' : 'Reduce Motion');
   if (roles.some((r) => ['carousel', 'grid', 'listRow'].includes(r.role) || r.role === 'chips')) screen.push('loading, empty and error data');
   if (run.keyboard && run.keyboard.capped) screen.push(`keyboard behaviour past the first ${run.keyboard.capped} Tab stops`);

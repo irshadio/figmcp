@@ -1,6 +1,6 @@
 // Render checks: draw Flutter code with `flutter test`, SwiftUI code in the
-// iOS simulator, or React + Tailwind in headless Chrome, and compare it with
-// Figma's own render of the node.
+// iOS simulator, Compose code with Paparazzi, or React + Tailwind in headless
+// Chrome, and compare it with Figma's own render of the node.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,13 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { coverage, HANDOFF } from '../coverage.js';
 import { fitPng } from '../png.js';
-import { detectFramework, tailwindVersion } from '../project.js';
+import { composeDesignSystemFile, composeModule, detectFramework, tailwindVersion } from '../project.js';
 import { DATA_DIR } from '../store.js';
 import { fileKeySchema, guard, image, nodeIdSchema, text } from './common.js';
 
 const CHECK = fileURLToPath(new URL('../../tools/flutter-check.js', import.meta.url));
 const SWIFTUI_CHECK = fileURLToPath(new URL('../../tools/swiftui-check.js', import.meta.url));
+const COMPOSE_CHECK = fileURLToPath(new URL('../../tools/compose-check.js', import.meta.url));
 const NO_XCODE = 3;
+const NO_TOOLCHAIN = 3;
 // What flutter-check writes into a project for a run, and removes after.
 const PROJECT_FILES = ['test/figmcp_check_test.dart', '.dart_tool/figmcp_check.json'];
 const TIMEOUT = 600000;
@@ -124,6 +126,10 @@ function runCheck(args, project = null, script = CHECK) {
         reject(new Error('Xcode with the iOS simulator SDK is needed to check SwiftUI code, and was not found.'));
         return;
       }
+      if (code === NO_TOOLCHAIN && script === COMPOSE_CHECK) {
+        reject(new Error(`A JDK and the Android SDK are needed to check Compose code: ${err.trim()}`));
+        return;
+      }
       reject(new Error((err || out || `the check exited with ${code}`).replace(/\n\s+at .*$/gm, '').trim().slice(-6000)));
     });
   });
@@ -182,6 +188,7 @@ function frameworkOf(input) {
   const { file, flutter } = input;
   if (file && /\.swift$/i.test(file)) return 'swiftui';
   if (file && /\.dart$/i.test(file)) return 'flutter';
+  if (file && /\.kts?$/i.test(file)) return 'compose';
   if (file && /\.(jsx|tsx|js|ts)$/i.test(file)) return 'react';
   if (file && /\.html?$/i.test(file)) return 'html';
   if (flutter) return 'flutter';
@@ -270,15 +277,94 @@ async function verifySwiftUI({ id, exported, file, view, fonts, device, interact
   ];
 }
 
+/** Drawables and fonts [code] references, from the module's res folder: { 'drawable-xhdpi/x.png': absolute path }. */
+function composeResourceFiles(code, resDir) {
+  const out = {};
+  const dirs = fs.existsSync(resDir) ? fs.readdirSync(resDir) : [];
+  for (const [, kind, name] of code.matchAll(/\bR\.(drawable|mipmap|font)\.(\w+)/g)) {
+    for (const d of dirs.filter((x) => x === kind || x.startsWith(`${kind}-`))) {
+      for (const f of fs.readdirSync(path.join(resDir, d))) {
+        if (f.replace(/\.[^.]+$/, '').replace(/\.9$/, '') === name) out[`${d}/${f}`] = path.join(resDir, d, f);
+      }
+    }
+  }
+  return out;
+}
+
+/** The Compose check: compiles, renders with Paparazzi and compares pixels. */
+async function verifyCompose({ id, exported, file, fonts }) {
+  const args = [];
+  const slug = id.replace(/[^0-9A-Za-z]+/g, '_');
+  const dir = path.join(DATA_DIR, 'verify');
+  let mapping = null;
+  if (file) {
+    const absolute = path.resolve(file);
+    if (!fs.existsSync(absolute)) throw new Error(`${file} does not exist.`);
+    if (!/\.kt$/.test(absolute)) throw new Error(`${file} is not a .kt file.`);
+    const code = fs.readFileSync(absolute, 'utf8');
+    const module = composeModule();
+    const designSystem = composeDesignSystemFile();
+    const shared = designSystem && path.resolve(designSystem) !== absolute ? path.resolve(designSystem) : null;
+    args.push('--code', absolute);
+    if (shared) args.push('--shared', shared);
+    const resDir = module ? path.resolve(module.res) : path.resolve('app/src/main/res');
+    const files = composeResourceFiles(`${code}\n${shared ? fs.readFileSync(shared, 'utf8') : ''}`, resDir);
+    if (Object.keys(files).length) {
+      fs.mkdirSync(dir, { recursive: true });
+      mapping = path.join(dir, `${slug}_compose_res_${process.pid}_${Date.now()}.json`);
+      fs.writeFileSync(mapping, JSON.stringify(files));
+      args.push('--resources', mapping);
+    }
+  }
+  for (const f of [...fonts, ...projectFontDirs(process.cwd())]) args.push('--fonts', f);
+  let report;
+  try {
+    report = await withExport(id, exported, (exportFile, out) => oneAtATime(() => runCheck([
+      id, '--export', exportFile, '--fetch-fonts', '--out', path.join(out, `${slug}_compose${file ? '_project' : ''}`), ...args,
+    ], null, COMPOSE_CHECK)));
+  } finally {
+    if (mapping) fs.rmSync(mapping, { force: true });
+  }
+  const tree = exported.data.frames[0].tree;
+  const summary = {
+    node: report.node,
+    ...(exported.source === 'snapshot' ? { source: `snapshot saved ${exported.exportedAt || 'earlier'}` } : {}),
+    compiler: { errors: brief(report.compiler.errors, 30), warnings: brief(report.compiler.warnings, 15) },
+    pixels: report.pixels,
+    ...(report.checkedBoxes ? {
+      checkedLayers: report.checkedBoxes,
+      layoutMismatches: brief(report.geometryMismatches),
+      textRoundingMismatches: report.textRoundingMismatches.length,
+      ...(report.mismatchesFromUnbundledFonts.length ? { fontMismatches: report.mismatchesFromUnbundledFonts.length } : {}),
+      missingLayers: brief(report.missingElements),
+    } : {}),
+    fontsNotFound: report.fontsNotBundled,
+    ...(report.fontsNotInProject ? {
+      fontsNotInProject: `${report.fontsNotInProject.join(', ')}: missing from res/font, so the check used downloaded files; add them to the project`,
+    } : {}),
+    ...(report.generatorWarnings.length ? { generatorWarnings: brief(report.generatorWarnings) } : {}),
+    systemUiLeftOut: report.systemUiLeftOut,
+    files: report.files,
+    coverage: coverage(tree, { framework: 'compose', pixels: report.pixels, checkedLayers: report.checkedBoxes, project: Boolean(file) }),
+  };
+  return [
+    text(summary),
+    text('Diff (the design in grey, differing pixels in red, system UI left out in blue):'),
+    image(fitPng(fs.readFileSync(report.files.diff), DIFF_MAX)),
+    text(HANDOFF),
+  ];
+}
+
 export function registerVerifyTools(server, bridge, source) {
   server.registerTool('verify_code', {
     title: 'Verify Code',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
-      'Check Flutter, SwiftUI or React + Tailwind code against the design and compare the render ' +
+      'Check Flutter, SwiftUI, Jetpack Compose or React + Tailwind code against the design and compare the render ' +
       'with Figma\'s own 2x render of the node: Flutter code is analyzed and ' +
       'rendered with `flutter test`; SwiftUI code is compiled and rendered in ' +
-      'the booted iOS simulator (Xcode needed); React and HTML render in headless Chrome with Tailwind. ' +
+      'the booted iOS simulator (Xcode needed); Compose code is compiled and rendered with Paparazzi (a JDK 17+ and ' +
+      'the Android SDK needed; the first run downloads Gradle dependencies); React and HTML render in headless Chrome with Tailwind. ' +
       'Returns compiler or analyzer ' +
       'errors, runtime errors (Flutter: overflows, missing assets; React: broken images), the share ' +
       'of differing pixels and a diff image (the design in grey, differing ' +
@@ -296,7 +382,8 @@ export function registerVerifyTools(server, bridge, source) {
       'MaterialApp, scaled by flutter_screenutil to the frame size when the ' +
       'project uses it; a SwiftUI view compiled with the project\'s ' +
       'DesignSystem.swift and asset catalogs, so it must build without the ' +
-      'rest of the project. The ' +
+      'rest of the project; a Compose function compiled with the project\'s DesignSystem.kt and the drawables and ' +
+      'fonts it references, also without the rest of the project. The ' +
       'widget or view needs an init without arguments. Without `file`, it ' +
       'checks the reference code get_design_context generates and compares ' +
       'every layer\'s box with the design. Use it after implementing a ' +
@@ -314,14 +401,16 @@ export function registerVerifyTools(server, bridge, source) {
     inputSchema: {
       nodeId: nodeIdSchema.optional(),
       fileKey: fileKeySchema,
-      framework: z.enum(['flutter', 'swiftui', 'react', 'html']).optional().describe(
+      framework: z.enum(['flutter', 'swiftui', 'compose', 'react', 'html']).optional().describe(
         'What to check (default: from the file\'s extension, else as get_design_context picks: the client, then the project).'),
       clientLanguages: z.string().optional().describe('Comma separated languages of the client, e.g. "dart" or "swift" (picks the framework).'),
       clientFrameworks: z.string().optional().describe('Comma separated frameworks of the client, e.g. "flutter" or "swiftui" (picks the framework).'),
       file: z.string().optional().describe(
         'Flutter: the .dart file with the widget, under the project\'s lib/. SwiftUI: the .swift file with the view. ' +
+        'Compose: the .kt file with the @Composable function. ' +
         'React: the .jsx/.tsx component file. HTML: the .html page. Absolute, or relative to the project.'),
-      widget: z.string().optional().describe('The widget class or SwiftUI view struct in `file` (default: its first one).'),
+      widget: z.string().optional().describe('The widget class or SwiftUI view struct in `file` (default: its first one). ' +
+        'Compose: the first @Composable function without arguments is used.'),
       css: z.string().optional().describe('React: a CSS file to load with the component, e.g. its global stylesheet with the design tokens.'),
       tailwind: z.union([z.literal(3), z.literal(4)]).optional().describe(
         'React: the Tailwind major version (default: the project\'s, else 4).'),
@@ -349,6 +438,12 @@ export function registerVerifyTools(server, bridge, source) {
       const exported = await source.exportData(id);
       if (!exported.data.frames[0].previewPng2x) throw new Error(`There is no render of ${id} to compare with.`);
       return verifySwiftUI({ id, exported, file, view: widget, fonts, device, interact, dynamicType });
+    }
+    if (framework === 'compose') {
+      const { id } = await source.resolveId(nodeId);
+      const exported = await source.exportData(id);
+      if (!exported.data.frames[0].previewPng2x) throw new Error(`There is no render of ${id} to compare with.`);
+      return verifyCompose({ id, exported, file, fonts });
     }
     const tool = flutterTool(flutter);
     if (!tool) throw new Error('The flutter tool was not found: pass `flutter` with its path, or set FLUTTER.');
