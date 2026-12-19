@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkedFile, readJson } from './paths.js';
 
 export const DATA_DIR = process.env.FIGMA_LOCAL_MCP_DIR ||
   path.join(os.homedir(), '.figma-local-mcp');
@@ -189,8 +190,15 @@ function pruneLive() {
   }
 }
 
+// Exports carry their images as base64, so they can be large.
+const MAX_EXPORT = 256 * 1024 * 1024;
+const EXPORT = 'a design export (.json, at most 256 MB)';
+
 export function importFile(file) {
-  return saveSnapshot(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const full = checkedFile(file, { exts: ['.json'], what: EXPORT, maxBytes: MAX_EXPORT });
+  const data = readJson(full, file, EXPORT);
+  if (!validSnapshot(data)) throw new Error(`${file} is not ${EXPORT}.`);
+  return saveSnapshot(data);
 }
 
 // id -> [{ name, frameIndex }] for every node in every snapshot, newest first.

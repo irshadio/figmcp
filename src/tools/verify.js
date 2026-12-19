@@ -12,6 +12,9 @@ import { fitPng } from '../png.js';
 import { composeDesignSystemFile, composeModule, detectFramework, tailwindVersion } from '../project.js';
 import { DATA_DIR } from '../store.js';
 import { fileKeySchema, guard, image, nodeIdSchema, text } from './common.js';
+import { checkedFile } from '../paths.js';
+
+const MAX_SOURCE = 5 * 1024 * 1024;
 
 const CHECK = fileURLToPath(new URL('../../tools/flutter-check.js', import.meta.url));
 const SWIFTUI_CHECK = fileURLToPath(new URL('../../tools/swiftui-check.js', import.meta.url));
@@ -26,6 +29,10 @@ const DIFF_MAX = 1600;
 
 /** The flutter tool: [explicit], FLUTTER, PATH, or a usual install folder. */
 export function flutterTool(explicit) {
+  // A path from the client is run, so it must name the flutter tool itself.
+  if (explicit && !/^flutter(\.bat)?$/i.test(path.basename(explicit))) {
+    throw new Error('`flutter` must be the path of the flutter tool (bin/flutter).');
+  }
   const candidates = [explicit, process.env.FLUTTER];
   const found = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['flutter'], { encoding: 'utf8' });
   if (found.status === 0) candidates.push(found.stdout.split(/\r?\n/)[0].trim());
@@ -221,9 +228,7 @@ async function verifySwiftUI({ id, exported, file, view, fonts, device, interact
   if (!hasXcode()) throw new Error('Xcode with the iOS simulator SDK is needed to check SwiftUI code, and was not found.');
   const args = [];
   if (file) {
-    const absolute = resolveFile(file, isSwiftRoot);
-    if (!fs.existsSync(absolute)) throw new Error(`${file} does not exist.`);
-    if (!/\.swift$/.test(absolute)) throw new Error(`${file} is not a .swift file.`);
+    const absolute = checkedFile(file, { full: resolveFile(file, isSwiftRoot), exts: ['.swift'], what: 'a .swift file', maxBytes: MAX_SOURCE });
     const project = swiftProjectOf(absolute) || path.dirname(absolute);
     args.push('--project', project, '--file', path.relative(project, absolute));
     if (view) args.push('--view', view);
@@ -298,9 +303,7 @@ async function verifyCompose({ id, exported, file, fonts }) {
   const dir = path.join(DATA_DIR, 'verify');
   let mapping = null;
   if (file) {
-    const absolute = path.resolve(file);
-    if (!fs.existsSync(absolute)) throw new Error(`${file} does not exist.`);
-    if (!/\.kt$/.test(absolute)) throw new Error(`${file} is not a .kt file.`);
+    const absolute = checkedFile(file, { exts: ['.kt'], what: 'a .kt file', maxBytes: MAX_SOURCE });
     const code = fs.readFileSync(absolute, 'utf8');
     const module = composeModule();
     const designSystem = composeDesignSystemFile();
@@ -411,14 +414,14 @@ export function registerVerifyTools(server, bridge, source) {
         'React: the .jsx/.tsx component file. HTML: the .html page. Absolute, or relative to the project.'),
       widget: z.string().optional().describe('The widget class or SwiftUI view struct in `file` (default: its first one). ' +
         'Compose: the first @Composable function without arguments is used.'),
-      css: z.string().optional().describe('React: a CSS file to load with the component, e.g. its global stylesheet with the design tokens.'),
+      css: z.string().optional().describe('React: a .css file to load with the component, e.g. its global stylesheet with the design tokens.'),
       tailwind: z.union([z.literal(3), z.literal(4)]).optional().describe(
         'React: the Tailwind major version (default: the project\'s, else 4).'),
       viewport: z.string().regex(/^\d+(\.\d+)?x\d+(\.\d+)?$/).optional().describe(
         'Flutter: lay the code out on a screen of this size, e.g. "360x780", and report runtime errors ' +
         '(overflows) and layers pushed off screen instead of comparing.'),
       fonts: z.array(z.string()).optional().describe('Folders with font files (default: the project\'s assets/fonts and the system fonts).'),
-      flutter: z.string().optional().describe('Flutter: path of the flutter tool, when it is not on PATH.'),
+      flutter: z.string().optional().describe('Flutter: path of the flutter tool (bin/flutter), when it is not on PATH.'),
       interact: z.boolean().optional().describe(
         'SwiftUI, generated code: after rendering, tap every button of the screen and report what each did (redrew the ' +
         'screen, asked its owner through the Action enum, did nothing visible, or hung).'),
@@ -455,8 +458,9 @@ export function registerVerifyTools(server, bridge, source) {
       const absolute = resolveFile(file, hasPubspec);
       const project = projectOf(fs.existsSync(absolute) ? absolute : path.join(process.cwd(), 'lib', 'x'), hasPubspec);
       if (!project) throw new Error(`No pubspec.yaml above ${file}.`);
-      const inProject = fs.existsSync(absolute) ? absolute : path.resolve(project, file);
-      if (!fs.existsSync(inProject)) throw new Error(`${file} does not exist.`);
+      const inProject = checkedFile(file, {
+        full: fs.existsSync(absolute) ? absolute : path.resolve(project, file), exts: ['.dart'], what: 'a .dart file', maxBytes: MAX_SOURCE,
+      });
       args.push('--project', project, '--file', path.relative(project, inProject));
       if (widget) args.push('--class', widget);
     }
@@ -554,8 +558,11 @@ async function verifyReact(source, { nodeId, file, viewport, fonts = [], css, ta
   if (file) {
     const absolute = path.resolve(file);
     project = projectOf(fs.existsSync(absolute) ? absolute : path.join(process.cwd(), 'x'), hasPackageJson);
-    const inProject = fs.existsSync(absolute) ? absolute : path.resolve(project || process.cwd(), file);
-    if (!fs.existsSync(inProject)) throw new Error(`${file} does not exist.`);
+    const inProject = checkedFile(file, {
+      full: fs.existsSync(absolute) ? absolute : path.resolve(project || process.cwd(), file),
+      ...(html ? { exts: ['.html', '.htm'], what: 'an .html file' } : { exts: ['.jsx', '.tsx', '.js', '.ts'], what: 'a .jsx, .tsx, .js or .ts file' }),
+      maxBytes: MAX_SOURCE,
+    });
     project = projectOf(inProject, hasPackageJson) || path.dirname(inProject);
     code = fs.readFileSync(inProject, 'utf8');
     assets = componentAssets(code, inProject, project);
@@ -564,7 +571,7 @@ async function verifyReact(source, { nodeId, file, viewport, fonts = [], css, ta
   const out = path.join(DATA_DIR, 'verify', `${slug}_${html ? 'html' : 'react'}${file ? '_project' : ''}${viewport ? `_${viewport}` : ''}`);
   const report = await oneAtATime(() => runReactCheck({
     design, out, code, assets, viewport: size, html,
-    css: css ? pageCss(path.resolve(project || process.cwd(), css)) : '',
+    css: css ? pageCss(checkedFile(css, { base: project || process.cwd(), exts: ['.css'], what: 'a .css file', maxBytes: MAX_SOURCE })) : '',
     fonts: [...fonts, ...(project ? [path.join(project, 'public'), path.join(project, 'src', 'fonts'), path.join(project, 'assets', 'fonts')] : [])],
     fetchFonts: true,
     tailwind: tailwind || tailwindVersion(project || process.cwd()) || 4,

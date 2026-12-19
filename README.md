@@ -211,6 +211,10 @@ npm test
 
 To work on the site: `cd web && npm install && npm run dev`. To publish it: `npm run deploy`.
 
+## Security
+
+Report vulnerabilities privately through a [GitHub security advisory](https://github.com/irshadio/figmcp/security/advisories/new). See [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE)

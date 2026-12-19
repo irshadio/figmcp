@@ -85,7 +85,7 @@ export function registerStatusTools(server, bridge, source) {
       'Copies the file into the local snapshot store, replacing an earlier ' +
       'snapshot of the same frames; the source file and the Figma file are not ' +
       'changed. Fails if the JSON is not a design export.',
-    inputSchema: { path: z.string().min(1).describe('Absolute path of the export JSON file.') },
+    inputSchema: { path: z.string().min(1).describe('Path of the export, a .json file of at most 256 MB.') },
   }, guard(async ({ path: file }) => {
     const name = importFile(file);
     const saved = snapshotSummary().find((s) => s.snapshot === name);
