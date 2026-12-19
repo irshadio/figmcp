@@ -1,0 +1,21 @@
+name: Feature request
+description: A new tool, option or improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The task, and where figmcp gets in the way or falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you'd like it to work, if you have an idea.
+  - type: input
+    id: framework
+    attributes:
+      label: Framework
+      placeholder: Flutter, SwiftUI, Jetpack Compose, React, HTML, or none

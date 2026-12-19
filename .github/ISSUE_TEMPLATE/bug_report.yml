@@ -1,0 +1,85 @@
+name: Bug report
+description: Wrong code, a failing tool, or the plugin not connecting.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security issue, don't open an issue: use a [private security advisory](https://github.com/irshadio/figmcp/security/advisories/new).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Generated code (get_design_context)
+        - verify_code
+        - Connection or plugin
+        - Designing in Figma (use_figma, place_image)
+        - Code Connect
+        - Snapshots and exports
+        - Setup
+        - Website or docs
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: framework
+    attributes:
+      label: Framework
+      description: For generated code or verify_code.
+      options:
+        - Not about code
+        - Flutter
+        - SwiftUI
+        - Jetpack Compose
+        - React + Tailwind
+        - HTML + Tailwind
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked the agent, what it did, and what you expected instead. Screenshots of the design and the result help most.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Select the frame ...
+        2. Ask "implement the selected frame as ..."
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: figmcp version
+      description: From your MCP config, or the version npm installed. "latest" is fine if you use @latest.
+      placeholder: 1.9.1
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: MCP client
+      placeholder: Claude Code 2.x, Cursor, Claude Desktop ...
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and Node version
+      placeholder: macOS 26, Node 24
+  - type: textarea
+    id: whoami
+    attributes:
+      label: Output of whoami
+      description: Ask your agent to run the whoami tool and paste the result. Remove the pairing code, your name and any file or folder names you don't want public.
+      render: json
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors or logs
+      description: Tool errors, or the [figma-local] lines your MCP client logs.
+      render: text
