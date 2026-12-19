@@ -4,11 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { fileKeySchema, guard, nodeIdSchema, text } from './common.js';
+import { checkedFile } from '../paths.js';
 
 // A result longer than this is cut, so one response stays readable.
 const RESULT_CHARS = 40000;
 const DEFAULT_TIMEOUT = 60000;
 const MAX_IMAGE = 20 * 1024 * 1024;
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg'];
+const IMAGE = 'a PNG, JPG, GIF or SVG file of at most 20 MB';
 
 // Runs in the plugin with `figma` and `params` in scope.
 const PLACE = String.raw`
@@ -147,7 +150,7 @@ export function registerWriteTools(server, bridge) {
       '(one keeps the aspect ratio; default: the image\'s own size). Images ' +
       'larger than 4096 px on a side are scaled down by Figma.',
     inputSchema: {
-      path: z.string().min(1).describe('Path of the image file (absolute, or relative to the project).'),
+      path: z.string().min(1).describe('A .png, .jpg, .gif or .svg file of at most 20 MB (absolute, or relative to the project).'),
       nodeId: nodeIdSchema.optional().describe('Set the image as the fill of this layer instead of making a new one (not for SVG).'),
       parentId: nodeIdSchema.optional().describe('Frame or group to put the new layer in.'),
       name: z.string().optional().describe('Layer name (default: the file name).'),
@@ -160,18 +163,19 @@ export function registerWriteTools(server, bridge) {
       fileKey: fileKeySchema,
     },
   }, guard(async ({ path: file, nodeId, parentId, name, x, y, width, height, scaleMode = 'FILL', keepFills = false }) => {
-    const full = path.resolve(file);
-    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) throw new Error(`${file} does not exist.`);
-    if (fs.statSync(full).size > MAX_IMAGE) throw new Error(`${file} is larger than ${MAX_IMAGE / 1024 / 1024} MB.`);
+    const full = checkedFile(file, { exts: IMAGE_EXTS, what: IMAGE, maxBytes: MAX_IMAGE });
     const bytes = fs.readFileSync(full);
-    const isSvg = /\.svg$/i.test(full) || /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(bytes.subarray(0, 512).toString('utf8'));
+    const isSvg = /\.svg$/i.test(full);
+    if (isSvg && !/^\s*(<\?xml[^>]*>\s*)?(<!DOCTYPE[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(bytes.subarray(0, 1024).toString('utf8'))) {
+      throw new Error(`${file} is not ${IMAGE}.`);
+    }
     const params = { nodeId, parentId, name: name || path.basename(full).replace(/\.[^.]+$/, ''), x, y, width, height, scaleMode, keepFills };
     if (isSvg) {
       if (nodeId) throw new Error('An SVG cannot be a fill: leave out nodeId, or use parentId to put it in a layer.');
       params.svg = bytes.toString('utf8');
     } else {
       const kind = imageKind(bytes);
-      if (!kind) throw new Error(`${file} is not a PNG, JPG, GIF or SVG file.`);
+      if (!kind) throw new Error(`${file} is not ${IMAGE}.`);
       params.data = bytes.toString('base64');
     }
     const code = `const params = ${JSON.stringify(params)};\n${PLACE}`;

@@ -259,7 +259,10 @@ test('place_image sends a local image to the plugin and refuses other files', as
   const other = await client.callTool({ name: 'place_image', arguments: { path: 'notes.txt' } });
   assert.match(texts(other), /not a PNG, JPG, GIF or SVG/);
   const missing = await client.callTool({ name: 'place_image', arguments: { path: 'nope.png' } });
-  assert.match(texts(missing), /does not exist/);
+  assert.equal(texts(missing).replace('nope.png', 'X'), texts(other).replace('notes.txt', 'X'));
+  fs.writeFileSync(path.join(dir, 'fake.png'), 'root:x:0:0');
+  const fake = await client.callTool({ name: 'place_image', arguments: { path: 'fake.png' } });
+  assert.equal(texts(fake).replace('fake.png', 'X'), texts(other).replace('notes.txt', 'X'));
   plugin.stop();
   await transport.close();
 });

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { brandPaths } from "./brand-paths";
 import { Reveal } from "./reveal";
 
-type Item = { label: string; icon: keyof typeof brandPaths | "mcp"; color: string; href?: string; soon?: boolean };
+type Item = { label: string; icon: keyof typeof brandPaths | "mcp"; color: string; href: string };
 
 const clients: Item[] = [
   { label: "Claude Code", href: "/docs/configuration#claude-code", icon: "claude", color: "#D97757" },
@@ -16,8 +16,6 @@ const outputs: Item[] = [
   { label: "React + Tailwind", href: "/docs/design-to-code#react", icon: "react", color: "#61DAFB" },
   { label: "SwiftUI", href: "/docs/design-to-code#swiftui", icon: "swift", color: "#F05138" },
   { label: "Jetpack Compose", href: "/docs/design-to-code#compose", icon: "compose", color: "#4285F4" },
-  { label: "Android XML", icon: "android", color: "#3DDC84", soon: true },
-  { label: "Laravel", icon: "laravel", color: "#FF2D20", soon: true },
 ];
 
 function Glyph({ item }: { item: Item }) {
@@ -37,37 +35,23 @@ function Glyph({ item }: { item: Item }) {
 function Tile({ item, delay }: { item: Item; delay: number }) {
   const body = (
     <>
-      <div
-        className={`relative grid size-16 place-items-center rounded-2xl border transition duration-300 ${
-          item.soon
-            ? "border-line bg-white/[0.015] opacity-45 grayscale"
-            : "border-line-2 bg-white/[0.03] group-hover:-translate-y-0.5 group-hover:border-sky/40 group-hover:shadow-[0_10px_40px_-10px_#3b82f655]"
-        }`}
-      >
+      <div className="relative grid size-16 place-items-center rounded-2xl border border-line-2 bg-white/[0.03] transition duration-300 group-hover:-translate-y-0.5 group-hover:border-sky/40 group-hover:shadow-[0_10px_40px_-10px_#3b82f655]">
         <Glyph item={item} />
       </div>
-      <div className={`text-[13px] leading-tight transition-colors ${item.soon ? "text-dim" : "text-fg group-hover:text-ice"}`}>
-        {item.label}
-      </div>
-      {item.soon && (
-        <span className="-mt-1.5 rounded-full border border-line-2 px-2 py-0.5 font-mono text-[10px] tracking-wide text-dim uppercase">
-          Soon
-        </span>
-      )}
+      <div className="text-[13px] leading-tight text-fg transition-colors group-hover:text-ice">{item.label}</div>
     </>
   );
-  const cls = "group flex flex-col items-center gap-3 rounded-2xl text-center outline-none focus-visible:ring-2 focus-visible:ring-sky/60";
   return (
     <Reveal delay={delay} className="w-[104px] sm:w-[120px]">
-      {item.href ? (
-        <Link href={item.href} className={cls} aria-label={`${item.label} setup`} data-track="works_with_click" data-track-label={item.label}>
-          {body}
-        </Link>
-      ) : (
-        <div className={`${cls} cursor-default`} title="Coming soon">
-          {body}
-        </div>
-      )}
+      <Link
+        href={item.href}
+        className="group flex flex-col items-center gap-3 rounded-2xl text-center outline-none focus-visible:ring-2 focus-visible:ring-sky/60"
+        aria-label={`${item.label} setup`}
+        data-track="works_with_click"
+        data-track-label={item.label}
+      >
+        {body}
+      </Link>
     </Reveal>
   );
 }

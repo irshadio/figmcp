@@ -2,6 +2,15 @@ export type Release = { version: string | null; title?: string; notes: { type: "
 
 export const releases: Release[] = [
   {
+    version: "1.9.1",
+    notes: [
+      { type: "fixed", text: "Security: a file that is not a design export no longer has its first characters quoted in import_design_export's error. Only .json files of at most 256 MB are read. Reported by Tongzhao Liu." },
+      { type: "fixed", text: "Security: place_image reads only .png, .jpg, .gif and .svg files of at most 20 MB, and gives one error for a missing file and a file of another kind, so it cannot be used to find out which files exist." },
+      { type: "fixed", text: "Security: verify_code reads only source files of the framework it checks (.dart, .swift, .kt, .jsx, .tsx, .js, .ts or .html) and .css stylesheets, and runs a flutter path only when it names the flutter tool." },
+      { type: "improved", text: "The website lists the code figmcp writes today; Android XML and Laravel are no longer shown as coming." },
+    ],
+  },
+  {
     version: "1.9.0",
     notes: [
       { type: "new", text: "Jetpack Compose output: Android modules built with Compose get composables with Rows, Columns and FlowRows from auto layout, constraints in Boxes, selection state, text fields, and taps handed to a sealed action type. Phone frames are screens that scroll, keep pinned bars in place and leave room for the system bars." },
