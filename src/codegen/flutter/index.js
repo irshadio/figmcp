@@ -3,7 +3,7 @@
 // their constraints; paints become decorations. Values are the design's
 // logical pixels.
 import { linearTransform, rotationOf } from '../geometry.js';
-import { inFlow, isAutoLayout, isGrid, sizingOf } from '../layout.js';
+import { fillsHeight, inFlow, isAutoLayout, isGrid, overflows, sizingOf } from '../layout.js';
 import { drawnAsSvg, isTurned, straightLine, visibleChildren } from '../nodes.js';
 import {
   isPhoneScreen, minPageHeight, pinnedChildren, scrollsOnScreen, stretchesOnScreen, TALL_SCREEN, WRAPPING_PARENTS,
@@ -11,8 +11,12 @@ import {
 import { autoLineRatios, fontWeight, segmentsOf } from '../text.js';
 import { visiblePaints } from '../util.js';
 import {
-  call, dColor, dFileName, dIdent, dNum, dType, isConst, lambda, list, method, print, raw, str,
+  call, cond, dColor, dFileName, dIdent, dNum, dString, dType, isConst, lambda, list, method, print, raw, str,
 } from './dart.js';
+import { isLabel, planControls, scrollsSideways, submitAction, tapIntent } from '../controls.js';
+import { inkOf } from '../looks.js';
+import { detectRoles } from '../roles.js';
+import { barsOf, flowOf, hasId, toBottom } from '../sections.js';
 import {
   alignment, blendMode, blurSigma, blurs, border, borderRadius, boxShadows, composite, gradient, HELPERS,
 } from './paint.js';
@@ -59,6 +63,26 @@ function dim(v) {
   return typeof v === 'number' ? Math.round(v * 100) / 100 : null;
 }
 
+/** The least height of a size whose height grows with its content ({ min }), or null. */
+function minHeight(size) {
+  return size.h && typeof size.h === 'object' && size.h.min !== undefined ? Math.round(size.h.min * 100) / 100 : null;
+}
+
+/**
+ * [child] at least as tall as [size] says when its height grows with its
+ * content, and as wide as its room up to the width it says at most.
+ */
+function atLeast(size, child) {
+  if (!child) return child;
+  const min = minHeight(size);
+  const max = size.w && typeof size.w === 'object' && size.w.max !== undefined ? Math.round(size.w.max * 100) / 100 : null;
+  if (min === null && max === null) return child;
+  const out = max === null ? child : call('SizedBox', { width: INFINITY, child });
+  return call('ConstrainedBox', {
+    constraints: call('BoxConstraints', { maxWidth: max, minHeight: min }), child: out,
+  }, { constable: false });
+}
+
 function edgeInsets([top, right, bottom, left]) {
   if (![top, right, bottom, left].some((v) => v)) return null;
   if (top === right && right === bottom && bottom === left) return call('EdgeInsets.all', {}, { positional: [top] });
@@ -90,6 +114,221 @@ class FlutterWriter {
     this.ratios = null;
     this.screen = null;
     this.scrolls = false;
+    // The controls planned from the roles, the action type's cases (name ->
+    // payload type), state fields, selectable items with their state, text
+    // inputs by their placeholder, texts bound to state and swap buttons.
+    this.plan = null;
+    this.cases = new Map();
+    this.fields = [];
+    this.disposed = [];
+    this.stateNames = new Set();
+    this.selection = new Map();
+    this.inputs = new Map();
+    this.bindings = new Map();
+    this.swaps = new Map();
+    this.stack = [];
+    this.inItem = 0;
+    this.actionType = 'Action';
+    this.stateful = false;
+    this.growing = new Set();
+  }
+
+  /** A private state field name not used yet. */
+  stateName(label, fallback) {
+    const base = `_${dIdent(label, fallback)}`;
+    let out = base;
+    for (let i = 2; this.stateNames.has(out); i++) out = `${base}${i}`;
+    this.stateNames.add(out);
+    return out;
+  }
+
+  /** The class name of the action case for [label]: the screen's name and its first words ("See all" -> HomeSeeAll). */
+  caseOf(label, fallback = 'Tap') {
+    const words = String(label || '').replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/).slice(0, 4).join(' ');
+    return `${this.actionType.replace(/Action$/, '')}${dType(words, fallback)}`;
+  }
+
+  /** A case of the screen's action type, unique by name, with its payload type: its class name. */
+  actionCase(label, payload = null, fallback = 'Tap') {
+    const base = this.caseOf(label, fallback);
+    let out = base;
+    for (let i = 2; (this.cases.has(out) && this.cases.get(out) !== payload) || out === this.actionType; i++) out = `${base}${i}`;
+    this.cases.set(out, payload);
+    return out;
+  }
+
+  /** Dart that hands the owner the action [name] (with [value] for a payload). */
+  fire(name, value = null) {
+    const owner = this.stateful ? 'widget.onAction' : 'onAction';
+    return `${owner}?.call(${value === null ? 'const ' : ''}${name}(${value === null ? '' : value}))`;
+  }
+
+  /**
+   * The screen's controls from their roles: selection groups keep their
+   * selected item in state and draw each item both ways, grid and carousel
+   * items and tappable controls ask the owner, text inputs take typing and
+   * two fields with a swap button swap their values.
+   */
+  useRoles(roles, root) {
+    this.roles = roles;
+    this.plan = planControls(roles, root);
+    for (const g of this.plan.groups) {
+      const state = this.stateName(`selected ${g.label}`, 'selected');
+      this.fields.push(`int ${state} = ${g.selected};`);
+      g.items.forEach((n) => this.selection.set(n.id, { ...this.plan.selection.get(n.id), role: g.role, label: g.label, state }));
+    }
+    for (const [id, r] of this.plan.inputs) {
+      const ctrl = this.stateName(r.name, 'field');
+      this.fields.push(`final ${ctrl} = TextEditingController();`);
+      this.disposed.push(ctrl);
+      this.inputs.set(id, { ...r, controller: ctrl });
+    }
+    for (const swap of this.plan.swaps.values()) {
+      const steps = [];
+      swap.pairs.forEach((pair) => {
+        const names = swap.fields.map((f) => this.stateName(`${f.name} value`, 'value'));
+        pair.forEach((t, i) => {
+          this.bindings.set(t.id, names[i]);
+          this.fields.push(`String ${names[i]} = ${dString(t.characters)};`);
+        });
+        steps.push(`final t = ${names[0]}; ${names[0]} = ${names[1]}; ${names[1]} = t;`);
+      });
+      this.swaps.set(swap.button, steps.length > 1 ? steps.map((x) => `{ ${x} }`) : steps);
+    }
+    this.stateful = this.fields.length > 0;
+  }
+
+  /** What a tap on [node] runs: { onTap, button, label, selected }, or null. */
+  tapFor(node) {
+    if (this.inItem || !this.plan) return null;
+    const tap = tapIntent(this.plan, node, this.stack, (label) => this.cases.has(this.caseOf(label)));
+    if (!tap) return null;
+    if (tap.kind === 'swap') return { onTap: `() => setState(() { ${this.swaps.get(node.id).join(' ')} })`, button: true, label: tap.a11y };
+    if (tap.kind === 'item') return { onTap: `() => ${this.fire(this.actionCase(tap.label, 'int', 'Item'), tap.index)}` };
+    const name = this.actionCase(tap.label, tap.index !== null ? 'int' : null);
+    return { onTap: `() => ${this.fire(name, tap.index)}`, button: tap.button, label: tap.a11y };
+  }
+
+  /**
+   * Whether [node] is laid out with a bounded width: it has its own or
+   * fills its parent, or it hugs inside a column that is bounded. A hugging
+   * child of a row, of a layer drawn in place or of a sideways scroll is not.
+   */
+  boundedWidth(node) {
+    if (!this.plan || node === this.screen || node.id === (this.screen && this.screen.id)) return true;
+    const parent = this.plan.parents.get(node.id);
+    if (!parent) return false;
+    const mode = isAutoLayout(parent) ? sizingOf(node, parent, 'x') : (node.constraints && node.constraints.horizontal === 'STRETCH' ? 'FILL' : 'HUG');
+    if (mode === 'FIXED' && !hugsWidth(node)) return true;
+    if (mode === 'FILL') return this.boundedWidth(parent);
+    if (parent.layoutMode === 'HORIZONTAL') return this.shrinkable(parent).includes(node);
+    return parent.layoutMode === 'VERTICAL' && !this.sideways(node, parent) && this.boundedWidth(parent);
+  }
+
+  /**
+   * The children of the row [node] that may shrink on a screen narrower
+   * than the design: fixed-width children with text, hugging frames with
+   * text and one-line labels. With room they keep their width, so the
+   * design size is unchanged. A child that fills the row already takes up
+   * the change, and a row without a bounded width has nothing to share.
+   */
+  shrinkable(node) {
+    if (!this.shrinks) this.shrinks = new Map();
+    if (this.shrinks.has(node.id)) return this.shrinks.get(node.id);
+    let out = [];
+    const row = node.layoutMode === 'HORIZONTAL' && node.layoutWrap !== 'WRAP';
+    if (this.screen && row) {
+      const flow = visibleChildren(node).filter((c) => inFlow(c, node));
+      const [, right, , left] = this.paddingValues(node);
+      const spacing = node.itemSpacing || 0;
+      const between = node.primaryAxisAlignItems === 'SPACE_BETWEEN';
+      const total = flow.reduce((t, c) => t + (c.width || 0), 0) + (between ? 0 : spacing * (flow.length - 1));
+      const fills = flow.some((c) => sizingOf(c, node, 'x') === 'FILL');
+      if ((ownSizing(node, 'x') !== 'HUG' || this.boundedWidth(node)) && !fills && spacing >= 0 && total <= node.width - left - right + 0.5) {
+        out = flow.filter((c) => (sizingOf(c, node, 'x') === 'FIXED' && !hugsWidth(c) && hasText(c))
+          || (sizingOf(c, node, 'x') === 'HUG' && isAutoLayout(c) && hasText(c) && !this.selection.has(c.id))
+          || (hugsWidth(c) && !this.inputs.has(c.id) && !/\n|\u2028/.test(String(c.characters || ''))));
+      }
+    }
+    this.shrinks.set(node.id, out);
+    return out;
+  }
+
+  /** Whether [node] is a row of a scrolling role wider than its column [parent] on a screen. */
+  sideways(node, parent) {
+    if (!this.screen || !this.plan || this.inItem || node.layoutMode !== 'HORIZONTAL' || !parent || parent.layoutMode !== 'VERTICAL') return false;
+    if (!scrollsSideways(this.plan, node)) return false;
+    const [, right, , left] = this.paddingValues(parent);
+    return node.width > parent.width - left - right + 0.5;
+  }
+
+  /** [widget] answering taps as [tap] says. */
+  tapped(widget, tap) {
+    let out = call('GestureDetector', {
+      behavior: raw('HitTestBehavior.opaque'), onTap: raw(tap.onTap, false), child: widget,
+    }, { constable: false });
+    if (tap.button || tap.label || tap.selected) {
+      out = call('Semantics', {
+        button: tap.button || null, selected: tap.selected ? raw(tap.selected, false) : null,
+        label: tap.label ? str(tap.label) : null, child: out,
+      }, { constable: false });
+    }
+    return out;
+  }
+
+  /** An item of a selection group: its design look and the other one, by the group's state. */
+  selectable(node, ctx, sel) {
+    const name = this.actionCase(sel.label, 'int', 'Selection');
+    const test = `${sel.state} == ${sel.index}`;
+    const tap = {
+      onTap: `() {\n  setState(() => ${sel.state} = ${sel.index});\n  ${this.fire(name, sel.index)};\n}`,
+      button: true, selected: test,
+    };
+    this.inItem++;
+    try {
+      const own = this.placed(node, ctx, tap);
+      const alt = this.placed(sel.alt, ctx, tap);
+      return sel.on ? cond(test, own, alt) : cond(test, alt, own);
+    } finally {
+      this.inItem--;
+    }
+  }
+
+  /**
+   * A text input's placeholder: a text field with it as the hint, set in
+   * the colour the screen's text takes. It takes the room left in its row.
+   */
+  input(node, ctx, role) {
+    const parent = ctx.parent;
+    let n = node;
+    if (parent && isAutoLayout(parent)) {
+      n = parent.layoutMode === 'HORIZONTAL' ? { ...node, layoutGrow: 1, layoutSizingHorizontal: 'FILL' }
+        : { ...node, layoutAlign: 'STRETCH', layoutSizingHorizontal: 'FILL' };
+    }
+    const size = this.sizeFor(n, ctx);
+    const { widget: hint } = textWidget(n, this.textCtx(n));
+    if (hint.kind !== 'call' || hint.name !== 'Text') return this.placed(n, ctx, null);
+    segmentsOf(n).forEach((seg) => this.font(seg));
+    const style = (hint.named.find(([k]) => k === 'style') || [])[1] || null;
+    const paint = inkOf(this.screen || node, node);
+    const ink = paint ? this.color(paint.color, paint.opacity) : raw('Color(0xFF000000)');
+    const typed = !style ? call('TextStyle', { color: ink })
+      : style.kind === 'call' && (style.name === 'TextStyle' || style.name.endsWith('.copyWith'))
+        ? { ...style, named: [...style.named.filter(([k]) => k !== 'color'), ['color', ink]] }
+        : method(style, 'copyWith', [raw(`color: ${print(ink)}`)]);
+    const action = submitAction(role);
+    const name = this.actionCase(role.name, 'String', 'Field');
+    const field = call('TextField', {
+      controller: raw(role.controller, false),
+      style: typed,
+      cursorColor: ink,
+      maxLines: 1,
+      textInputAction: action ? raw(`TextInputAction.${action}`) : null,
+      decoration: call('InputDecoration.collapsed', { hintText: hint.positional[0], hintStyle: style }),
+      onSubmitted: raw(`(value) => ${this.fire(name, 'value')}`, false),
+    }, { constable: false });
+    const widget = this.sized(n, size, call('Material', { type: raw('MaterialType.transparency'), child: field }, { constable: false }));
+    return this.wrapPlace(n, ctx, widget, size);
   }
 
   /** Dart code for a length in design pixels: scaled by flutter_screenutil when it is on. */
@@ -183,9 +422,32 @@ class FlutterWriter {
 
   place(node, ctx) {
     if (node.error) throw new Error(`the plugin could not read this layer (${node.error})`);
+    const sel = !this.inItem && this.selection.get(node.id);
+    if (sel) return this.selectable(node, ctx, sel);
+    const input = !this.inItem && this.inputs.get(node.id);
+    if (input && isText(node)) return this.input(node, ctx, input);
+    this.stack.push(node.id);
+    try {
+      return this.placed(node, ctx, this.tapFor(node));
+    } finally {
+      this.stack.pop();
+    }
+  }
+
+  /** The node placed in [ctx], answering [tap]. */
+  placed(node, ctx, tap) {
     const fixed = Boolean(node.svg || node.render);
     const size = this.sizeFor(node, ctx, fixed);
-    return this.wrapPlace(node, ctx, this.core(node, ctx, size), size);
+    let widget = this.core(node, ctx, size);
+    if (tap) widget = this.tapped(widget, tap);
+    // A carousel wider than its column scrolls sideways across it.
+    if (ctx.kind === 'flex' && this.sideways(node, ctx.parent)) {
+      widget = call('SingleChildScrollView', { scrollDirection: raw('Axis.horizontal'), child: widget });
+    }
+    if (node.shiftUp) {
+      widget = call('Transform.translate', { offset: raw(`Offset(0, ${dNum(-node.shiftUp)})`), child: widget }, { constable: false });
+    }
+    return this.wrapPlace(node, ctx, widget, size);
   }
 
   /**
@@ -213,7 +475,7 @@ class FlutterWriter {
           if (!(axis === 'x' ? hugW : hugH) || fixed) out[key] = axis === 'x' ? W : H;
         }
       }
-      return out;
+      return this.screen && !fixed ? this.responsive(node, ctx, out) : out;
     }
     if (ctx.kind === 'stack') {
       const place = this.stackPlacement(node, ctx.parent);
@@ -227,6 +489,35 @@ class FlutterWriter {
       w: !fixed && (hugW || content('x')) ? null : W,
       h: !fixed && (hugH || content('y')) ? null : H,
     };
+  }
+
+  /**
+   * [size] made to adapt on a phone screen: a fixed width spanning a
+   * column's room fills it, and text (or a frame of text) keeps its height
+   * as a minimum, so it grows with the font size instead of clipping.
+   */
+  responsive(node, ctx, size) {
+    const out = { ...size };
+    const parent = ctx.parent;
+    const [, right, , left] = this.paddingValues(parent);
+    if (parent.layoutMode === 'VERTICAL' && typeof out.w === 'number' && ownSizing(parent, 'x') !== 'HUG'
+      && Math.abs(node.width - (parent.width - left - right)) < 0.5) out.w = 'inf';
+    const grows = isText(node) || (isAutoLayout(node) && hasText(node) && !overflows(node, this.paddingValues(node))
+      && (!fillsHeight(node) || this.stretchesAcross(node)));
+    if (typeof out.h === 'number' && grows) {
+      out.h = { min: out.h };
+      // Children stretched across a row that grows take its height from the tallest.
+      if (!isText(node) && fillsHeight(node)) this.growing.add(node.id);
+    }
+    // Wrapping text is as wide as the design at most: on a narrower screen it wraps sooner.
+    if (isText(node) && node.textAutoResize === 'HEIGHT' && typeof out.w === 'number') out.w = { max: out.w };
+    return out;
+  }
+
+  /** Whether [node] is a row whose children fill its height only by stretching across it. */
+  stretchesAcross(node) {
+    const kids = visibleChildren(node);
+    return node.layoutMode === 'HORIZONTAL' && node.layoutWrap !== 'WRAP' && kids.every((c) => inFlow(c, node));
   }
 
   wrapPlace(node, ctx, widget, size) {
@@ -319,7 +610,7 @@ class FlutterWriter {
     if (mapping) return this.component(node, size, mapping);
     const line = straightLine(node);
     if (isTurned(node) && !node.svg && !node.render && !line) return this.turned(node, size);
-    if (isText(node)) return this.text(node, size);
+    if (isText(node)) return this.text(node, size, { ctx });
     if (line) return this.line(node, size, line);
     if (drawnAsSvg(node)) return this.svg(node, size);
     if (node.render && this.assets.render) return this.render(node, size);
@@ -341,6 +632,7 @@ class FlutterWriter {
   sized(node, size, child) {
     const width = dim(size.w);
     const height = dim(size.h);
+    child = atLeast(size, child);
     if (width === null && height === null) {
       return this.keys ? call('KeyedSubtree', { key: this.keyed(node, {}).key, child }) : child;
     }
@@ -407,7 +699,7 @@ class FlutterWriter {
     return raw(`AppTextStyles.${t.ident}`, !this.screenUtil && isConst(t.style));
   }
 
-  text(node, size, { keyed = true } = {}) {
+  text(node, size, { keyed = true, ctx = null } = {}) {
     const segs = segmentsOf(node);
     segs.forEach((seg) => this.font(seg));
     if (visiblePaints(node.strokes).length && typeof node.strokeWeight === 'number' && node.strokeWeight > 0) {
@@ -416,6 +708,10 @@ class FlutterWriter {
     const shared = runGradient(segs[0]);
     const masked = Boolean(shared) && segs.every((s) => JSON.stringify(runGradient(s)) === JSON.stringify(shared));
     let { widget } = textWidget(node, { ...this.textCtx(node), masked });
+    if (this.bindings.has(node.id) && widget.kind === 'call' && widget.name === 'Text') {
+      widget = { ...widget, positional: [raw(this.bindings.get(node.id), false)] };
+    }
+    if (this.screen) widget = this.lineFit(node, ctx, widget);
     if (masked) {
       const shader = gradient(shared, node.width || 1, node.height || 1, (c, o) => this.color(c, o), (m) => this.warn(node, m));
       widget = call('ShaderMask', {
@@ -458,8 +754,28 @@ class FlutterWriter {
       widget = call('Align', { alignment: alignment((ax + 1) / 2, (TEXT_ALIGN_Y[node.textAlignVertical] + 1) / 2), child: widget });
     }
     const box = keyed ? this.sized(node, size, widget)
-      : call('SizedBox', { width: dim(size.w), height: dim(size.h), child: widget });
+      : call('SizedBox', { width: dim(size.w), height: dim(size.h), child: atLeast(size, widget) });
     return this.effects(node, box, blurs(node));
+  }
+
+  /**
+   * How a one-line label meets a larger font on a phone: in a column with
+   * room to spare it wraps; elsewhere it stays on one line and ends in an
+   * ellipsis at the room it has instead of drawing over its neighbours.
+   */
+  lineFit(node, ctx, widget) {
+    const hug = node.textAutoResize === 'WIDTH_AND_HEIGHT';
+    if (!hug || !ctx || widget.kind !== 'call' || !/^Text(\.rich)?$/.test(widget.name)) return widget;
+    if (/\n|\u2028/.test(String(node.characters || ''))) return widget;
+    const parent = ctx.parent;
+    const label = Boolean(this.plan) && isLabel(this.plan, this.stack);
+    let wraps = false;
+    if (!label && ctx.kind === 'flex' && parent && parent.layoutMode === 'VERTICAL') {
+      const [, right, , left] = this.paddingValues(parent);
+      wraps = parent.width - left - right >= Math.max(node.width * 1.04 + 2, 120);
+    }
+    const named = widget.named.filter(([k]) => !['softWrap', 'maxLines', 'overflow'].includes(k));
+    return { ...widget, named: wraps ? named : [...named, ['softWrap', false], ['overflow', raw('TextOverflow.ellipsis')]] };
   }
 
   line(node, size, line) {
@@ -694,6 +1010,7 @@ class FlutterWriter {
     const args = {
       width: dim(size.w),
       height: dim(size.h),
+      constraints: minHeight(size) !== null ? call('BoxConstraints', { minHeight: minHeight(size) }) : null,
       padding,
       decoration: decoration || (clip ? call('BoxDecoration', {}) : null),
       foregroundDecoration: foreground,
@@ -704,13 +1021,13 @@ class FlutterWriter {
     if (args.decoration || args.foregroundDecoration || args.clipBehavior) {
       widget = call('Container', keyed ? this.keyed(node, args) : args, { constable: false });
     } else if (args.padding) {
-      const padded = call('Padding', { padding: args.padding, child: child || call('SizedBox', {}) });
+      const padded = atLeast(size, call('Padding', { padding: args.padding, child: child || call('SizedBox', {}) }));
       widget = args.width !== null || args.height !== null
         ? call('SizedBox', keyed ? this.keyed(node, { width: args.width, height: args.height, child: padded }) : { width: args.width, height: args.height, child: padded })
         : (keyed ? this.sized(node, size, padded) : padded);
     } else {
       widget = keyed ? this.sized(node, size, child || call('SizedBox', {}))
-        : call('SizedBox', { width: args.width, height: args.height, child });
+        : call('SizedBox', { width: args.width, height: args.height, child: atLeast(size, child) });
     }
     return this.effects(node, widget, blurs(node), radius);
   }
@@ -748,26 +1065,103 @@ class FlutterWriter {
    */
   screenRoot(node) {
     this.scrolls = scrollsOnScreen(node);
+    const bars = barsOf(node, this.roles || new Map());
+    if (isAutoLayout(node) && (bars.top || bars.bottom)) {
+      const pinned = this.pinnedColumn(node, bars);
+      if (pinned) return pinned;
+    }
     const fixed = pinnedChildren(node);
-    const children = visibleChildren(node);
+    // The app bar and the bottom bar stay in place while the page scrolls.
+    if (!isAutoLayout(node)) for (const b of [bars.top, bars.bottom]) if (b) fixed.add(b.id);
+    const children = visibleChildren(node).map((c) => (c === bars.bottom ? toBottom(c) : c));
+    // The page scrolls its end clear of the bottom bar.
+    const barH = bars.bottom && !isAutoLayout(node) ? Math.round(bars.bottom.height * 100) / 100 : 0;
+    const contentEnd = Math.max(0, ...children.filter((c) => !fixed.has(c.id)).map((c) => c.y - node.y + c.height));
     const H = isAutoLayout(node) ? Math.round(node.height * 100) / 100
-      : minPageHeight(node, children.filter((c) => !fixed.has(c.id)));
-    const page = (child) => call('LayoutBuilder', {
+      : Math.max(minPageHeight(node, children.filter((c) => !fixed.has(c.id))), barH ? Math.round((contentEnd + barH) * 100) / 100 : 0);
+    const height = raw(`constraints.hasBoundedHeight && constraints.maxHeight > ${this.length(H, 'h')} ? constraints.maxHeight : ${this.length(H, 'h')}`, false);
+    const page = (child, grows = false) => call('LayoutBuilder', {
       builder: lambda(['context', 'constraints'], call('SingleChildScrollView', {
-        child: call('SizedBox', {
-          height: raw(`constraints.hasBoundedHeight && constraints.maxHeight > ${this.length(H, 'h')} ? constraints.maxHeight : ${this.length(H, 'h')}`, false),
-          child,
-        }),
+        // Sections in a column grow the page when their content grows.
+        child: grows
+          ? call('ConstrainedBox', { constraints: call('BoxConstraints', { minHeight: height }, { constable: false }), child }, { constable: false })
+          : call('SizedBox', { height, child }),
       })),
     });
     // An auto-layout root fills the page with its own box.
     if (isAutoLayout(node)) return page(this.box(node, { w: 'inf', h: 'inf' }));
     const ctx = { kind: 'stack', parent: node };
-    const moving = children.filter((c) => !fixed.has(c.id)).map((c) => this.node(c, ctx)).filter(Boolean);
+    const flow = flowOf(node, children.filter((c) => !fixed.has(c.id)));
+    let moving;
+    if (flow) {
+      if (barH) Object.assign(flow.column, { paddingBottom: barH, height: flow.column.height + barH });
+      // A section pulled up over the one above moves the ones below with it.
+      let shift = 0;
+      flow.column.children = flow.column.children.map((w) => {
+        shift += w.pullUp || 0;
+        return shift ? { ...w, shiftUp: shift } : w;
+      });
+      moving = [...flow.behind.map((c) => this.node(c, ctx)), this.box(flow.column, { w: 'inf', h: null }, { keyed: false })].filter(Boolean);
+    } else {
+      moving = children.filter((c) => !fixed.has(c.id)).map((c) => this.node(c, ctx)).filter(Boolean);
+    }
     const pinned = children.filter((c) => fixed.has(c.id)).map((c) => this.node(c, ctx)).filter(Boolean);
-    let widget = page(call('Stack', { clipBehavior: raw('Clip.none'), children: list(moving) }));
+    let widget = page(call('Stack', { clipBehavior: raw('Clip.none'), children: list(moving) }), Boolean(flow));
     if (pinned.length) widget = call('Stack', { children: list([call('Positioned.fill', { child: widget }), ...pinned]) });
     return this.box(node, { w: null, h: null }, { content: { widget, padding: null } });
+  }
+
+  /**
+   * A column screen with an app bar or a bottom bar: the bars keep their
+   * place and the sections between them scroll. A bottom bar with a text
+   * field rises with the keyboard.
+   */
+  pinnedColumn(node, { top, bottom }) {
+    const kids = visibleChildren(node);
+    if (kids.some((c) => !inFlow(c, node))) return null;
+    // Layers before the app bar or after the bottom bar (the design's own phone bars) stay with them.
+    const from = top ? kids.indexOf(top) + 1 : 0;
+    const to = bottom ? kids.indexOf(bottom) : kids.length;
+    const middle = kids.slice(from, to);
+    if (!middle.length) return null;
+    this.scrolls = true;
+    const gap = node.itemSpacing || 0;
+    const [pt, pr, pb, pl] = this.paddingValues(node);
+    const bodyTop = top ? gap : pt;
+    const bodyBottom = bottom ? gap : pb;
+    const body = {
+      ...node, id: `${node.id}:body`, children: middle, fills: [], strokes: [], effects: [], clipsContent: false,
+      paddingTop: bodyTop, paddingBottom: bodyBottom, paddingLeft: 0, paddingRight: 0, strokesIncludedInLayout: false,
+      layoutSizingVertical: 'HUG', layoutSizingHorizontal: 'FILL',
+    };
+    const H = Math.round((middle.reduce((t, c) => t + (c.height || 0), 0) + gap * (middle.length - 1) + bodyTop + bodyBottom) * 100) / 100;
+    const scroll = call('Expanded', {
+      child: call('LayoutBuilder', {
+        builder: lambda(['context', 'constraints'], call('SingleChildScrollView', {
+          child: call('ConstrainedBox', {
+            constraints: call('BoxConstraints', {
+              minHeight: raw(`constraints.maxHeight > ${this.length(H, 'h')} ? constraints.maxHeight : ${this.length(H, 'h')}`, false),
+            }, { constable: false }),
+            child: this.box(body, { w: 'inf', h: null }, { keyed: false }),
+          }, { constable: false }),
+        })),
+      }),
+    });
+    const ctx = { kind: 'flex', parent: node, axis: 'y', stretch: true, hugMain: false };
+    const typing = bottom && [...this.inputs.values()].some((r) => hasId(bottom, r.id));
+    let column = call('Column', {
+      crossAxisAlignment: raw('CrossAxisAlignment.stretch'),
+      children: list([...kids.slice(0, from).map((c) => this.node(c, ctx)), scroll, ...kids.slice(to).map((c) => this.node(c, ctx))].filter(Boolean)),
+    });
+    // Above the keyboard.
+    if (typing) {
+      column = call('Padding', {
+        padding: raw('EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom)', false), child: column,
+      }, { constable: false });
+    }
+    return this.box({ ...node, clipsContent: false }, { w: null, h: null }, {
+      content: { widget: column, padding: edgeInsets([top ? pt : 0, pr, bottom ? pb : 0, pl]) },
+    });
   }
 
   /** The children's layout: { widget, padding } (padding for the box to apply). */
@@ -815,7 +1209,7 @@ class FlutterWriter {
     const availCross = (row ? node.height - top - bottom : node.width - left - right);
     const mainFill = flow.some((c) => sizingOf(c, node, axis) === 'FILL');
     const mainTotal = flow.reduce((t, c) => t + size(c, axis), 0) + (between ? 0 : spacing * (flow.length - 1));
-    const crossMax = Math.max(...flow.map((c) => size(c, cross)));
+    const crossMax = Math.max(0, ...flow.filter((c) => !this.sideways(c, node)).map((c) => size(c, cross)));
     const overMain = !hugMain && !mainFill && mainTotal > availMain + 0.5;
     const overCross = !hugCross && !crossFill.some(Boolean) && crossMax > availCross + 0.5;
     if (!overMain && !overCross) return widget;
@@ -866,17 +1260,7 @@ class FlutterWriter {
         children: list(items),
       });
     } else {
-      // On a screen, fixed-width children with text may shrink when the
-      // screen is narrower than the design; with room they keep their width,
-      // so the design size is unchanged.
-      const [top, right, bottom, left] = this.paddingValues(node);
-      const avail = row ? node.width - left - right : node.height - top - bottom;
-      const total = flow.reduce((t, c) => t + ((row ? c.width : c.height) || 0), 0) + (between ? 0 : spacing * (flow.length - 1));
-      // A child that fills the row already takes up the change; a flexible
-      // child next to it would split the room with it.
-      const fills = flow.some((c) => sizingOf(c, node, 'x') === 'FILL');
-      const shrinkable = this.screen && row && !hugMain && !fills && spacing >= 0 && total <= avail + 0.5
-        ? flow.filter((c) => sizingOf(c, node, 'x') === 'FIXED' && !hugsWidth(c) && hasText(c)) : [];
+      const shrinkable = this.shrinkable(node);
       items = flow.map((c, i) => {
         let w = this.node(c, ctx);
         if (w && shrinkable.includes(c)) {
@@ -910,7 +1294,7 @@ class FlutterWriter {
       });
       // Children that fill a hugging cross axis take the size of the
       // largest child.
-      if (hugCross && crossFill.some(Boolean)) widget = call(row ? 'IntrinsicHeight' : 'IntrinsicWidth', { child: widget });
+      if ((hugCross || this.growing.has(node.id)) && crossFill.some(Boolean)) widget = call(row ? 'IntrinsicHeight' : 'IntrinsicWidth', { child: widget });
       widget = this.overflow(node, flow, widget, { row, hugMain, hugCross, crossFill, spacing, between });
     }
     const padding = this.padding(node);
@@ -925,6 +1309,51 @@ class FlutterWriter {
       padding: null,
     };
   }
+}
+
+/** The screen's widget: stateless, or stateful when its controls keep state. */
+function widgetClass(writer, className, body) {
+  const acts = writer.cases.size > 0;
+  const head = [
+    `class ${className} extends ${writer.stateful ? 'StatefulWidget' : 'StatelessWidget'} {`,
+    `  const ${className}({super.key${acts ? ', this.onAction' : ''}});`,
+    ...(acts ? ['', '  /// Called with what the screen asks its owner to do.', `  final ValueChanged<${writer.actionType}>? onAction;`] : []),
+    '',
+  ];
+  const build = ['  @override', '  Widget build(BuildContext context) {', `    return ${body};`, '  }', '}'];
+  if (!writer.stateful) return [...head, ...build];
+  const state = `_${className}State`;
+  return [
+    ...head,
+    '  @override',
+    `  State<${className}> createState() => ${state}();`,
+    '}',
+    '',
+    `class ${state} extends State<${className}> {`,
+    ...writer.fields.map((f) => `  ${f}`),
+    '',
+    ...(writer.disposed.length ? [
+      '  @override',
+      '  void dispose() {',
+      ...writer.disposed.map((c) => `    ${c}.dispose();`),
+      '    super.dispose();',
+      '  }',
+      '',
+    ] : []),
+    ...build,
+  ];
+}
+
+/** The screen's action type: what tapping its controls asks the owner to do. */
+function actionClasses(type, cases) {
+  const lines = ['/// What the screen asks its owner to do.', `sealed class ${type} {`, `  const ${type}();`, '}'];
+  for (const [name, payload] of cases) {
+    const field = payload === 'String' ? 'text' : 'index';
+    lines.push('', payload
+      ? `final class ${name} extends ${type} {\n  const ${name}(this.${field});\n  final ${payload} ${field};\n}`
+      : `final class ${name} extends ${type} {\n  const ${name}();\n}`);
+  }
+  return lines;
 }
 
 /**
@@ -948,6 +1377,9 @@ export function toFlutter(root, assets, options = {}) {
   writer.ratios = autoLineRatios(root);
   const rootNode = { ...root, x: root.x ?? 0, y: root.y ?? 0 };
   const screen = options.screen ?? isPhoneScreen(rootNode);
+  const className = options.className || dType(root.name, 'Design');
+  writer.actionType = `${className}Action`;
+  writer.useRoles(detectRoles(rootNode), rootNode);
   let tree = null;
   if (screen) {
     writer.screen = rootNode;
@@ -963,7 +1395,6 @@ export function toFlutter(root, assets, options = {}) {
     tree = screenUtil(tree);
     writer.imports.add('package:flutter_screenutil/flutter_screenutil.dart');
   }
-  const className = options.className || dType(root.name, 'Design');
   const body = print(tree, 2);
   // dart: imports first, then packages, each sorted by URI.
   const imports = [...writer.imports].sort((a, b) => {
@@ -977,15 +1408,9 @@ export function toFlutter(root, assets, options = {}) {
     '',
     ...[...writer.connected.values()].map((m) => `// ${m.componentName}: ${m.source}${m.label ? ` (${m.label})` : ''}`),
     ...(writer.connected.size ? [''] : []),
-    `class ${className} extends StatelessWidget {`,
-    `  const ${className}({super.key});`,
-    '',
-    '  @override',
-    '  Widget build(BuildContext context) {',
-    `    return ${body};`,
-    '  }',
-    '}',
+    ...widgetClass(writer, className, body),
   ];
+  if (writer.cases.size) lines.push('', ...actionClasses(writer.actionType, writer.cases));
   if (writer.textStyles.size) {
     lines.push('', 'abstract final class AppTextStyles {');
     for (const t of writer.textStyles.values()) {
@@ -1023,6 +1448,8 @@ export function toFlutter(root, assets, options = {}) {
     rasterized: writer.rasterized,
     warnings: writer.warnings,
     imports,
+    actions: [...writer.cases].map(([name, payload]) => ({ name, payload })),
+    stateful: writer.stateful,
   };
 }
 

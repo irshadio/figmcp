@@ -24,6 +24,7 @@ import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
 import { toHtmlTailwind } from '../src/codegen/html.js';
 import { toReactTailwind } from '../src/codegen/react.js';
+import { olderReleases } from '../src/fonts.js';
 import { imageExt } from '../src/store.js';
 import { imageSize } from '../src/png.js';
 import { compareBoxes, expectedBoxes, families, loadDesign, pixelDiff } from './compare.js';
@@ -485,7 +486,7 @@ export async function reactCheck({
   fs.writeFileSync(codeFile, code);
   if (css) fs.writeFileSync(path.join(out, 'design.css'), css);
   const used = [...families(tree)];
-  const fonts = await resolveFonts(used, fontDirs, { fetch: fetchFonts, exts: FONT_EXTS, variable: axisFamilies(tree) });
+  const fonts = await resolveFonts(used, fontDirs, { fetch: fetchFonts, exts: FONT_EXTS, variable: axisFamilies(tree), older: olderReleases(tree) });
   const [width, height] = viewport || [tree.width, tree.height];
   const htmlFile = path.join(out, 'index.html');
   fs.writeFileSync(htmlFile, page({

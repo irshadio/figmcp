@@ -81,6 +81,7 @@ export function dFileName(name, fallback = 'asset') {
 //   { kind: 'list', items }
 //   { kind: 'str', value }
 //   { kind: 'raw', code, constant }
+//   { kind: 'cond', test, then, otherwise }       test ? then : otherwise
 
 export function call(name, named = {}, { positional = [], constable = true } = {}) {
   const pairs = Object.entries(named).filter(([, v]) => v !== undefined && v !== null);
@@ -107,6 +108,10 @@ export function raw(code, constant = true) {
   return { kind: 'raw', code, constant };
 }
 
+export function cond(test, then, otherwise) {
+  return { kind: 'cond', test, then, otherwise };
+}
+
 export function isConst(e) {
   if (e === null || typeof e === 'number' || typeof e === 'boolean') return true;
   switch (e.kind) {
@@ -131,7 +136,7 @@ export function print(e, indent = 0, inConst = false) {
   if (typeof e === 'boolean') return String(e);
   switch (e.kind) {
     case 'str': return dString(e.value);
-    case 'raw': return e.code;
+    case 'raw': return e.code.replace(/\n/g, `\n${pad(indent)}`);
     case 'list': {
       const constant = isConst(e) && e.items.length > 0;
       const prefix = constant && !inConst ? 'const ' : '';
@@ -147,6 +152,13 @@ export function print(e, indent = 0, inConst = false) {
     }
     case 'lambda':
       return `(${e.params.join(', ')}) => ${print(e.body, indent, false)}`;
+    case 'cond': {
+      const then = print(e.then, indent + 1, false);
+      const otherwise = print(e.otherwise, indent + 1, false);
+      const flat = `${e.test} ? ${then} : ${otherwise}`;
+      if (!flat.includes('\n') && pad(indent).length + flat.length <= WIDTH) return flat;
+      return `${e.test}\n${pad(indent + 1)}? ${then}\n${pad(indent + 1)}: ${otherwise}`;
+    }
     case 'call': {
       const constant = isConst(e);
       const prefix = constant && !inConst ? 'const ' : '';

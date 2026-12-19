@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { toFlutter } from '../src/codegen/flutter/index.js';
 import { analyzeCode, findFlutter } from '../tools/flutter-check.js';
+import { chatScreen, shopScreen, travelScreen } from './fixtures/screens.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('./fixtures/sample-export.json', import.meta.url)));
 const assets = {
@@ -81,7 +82,11 @@ function kitchenSink() {
 test('a frame becomes a widget with exact layout, paints and assets', () => {
   const res = dart(data.frames[0].tree);
   assert.match(res.code, /^import 'package:flutter\/material.dart';/m);
-  assert.match(res.code, /class SampleScreen extends StatelessWidget \{\n {2}const SampleScreen\(\{super.key\}\);/);
+  assert.match(res.code, /class SampleScreen extends StatelessWidget \{\n {2}const SampleScreen\(\{super.key, this.onAction\}\);/);
+  assert.match(res.code, /final ValueChanged<SampleScreenAction>\? onAction;/);
+  assert.match(res.code, /onTap: \(\) => onAction\?\.call\(const SampleScreenContinue\(\)\)/);
+  assert.match(res.code, /sealed class SampleScreenAction \{\n {2}const SampleScreenAction\(\);\n\}/);
+  assert.deepEqual(res.actions.map((a) => a.name), ['SampleScreenContinue', 'SampleScreenBack']);
   assert.match(res.code, /Column\(\n\s+mainAxisSize: MainAxisSize.min,|Column\(/);
   assert.match(res.code, /spacing: 8,/);
   assert.match(res.code, /padding: const EdgeInsets.symmetric\(horizontal: 16, vertical: 12\)/);
@@ -207,7 +212,8 @@ test('the generated code passes the Flutter analyzer', { timeout: 240000 }, (t) 
   const dir = path.join(os.tmpdir(), 'figma-local-flutter-analyze');
   const screen = { ...kitchenSink(), width: 393, height: 1400, numberOfFixedChildren: 1 };
   const codes = [dart(data.frames[0].tree).code, dart(kitchenSink(), { keys: true }).code, dart(kitchenSink()).code,
-    dart(screen).code, dart(screen, { keys: true }).code];
+    dart(screen).code, dart(screen, { keys: true }).code,
+    ...[chatScreen, shopScreen, travelScreen].map((f) => dart(f(), { screen: true }).code)];
   assert.match(codes[2], /AppTextStyles\.bodyMedium/);
   for (const code of codes) {
     const issues = analyzeCode(flutter, code, dir);
@@ -347,3 +353,43 @@ test('a Figma text style becomes a named TextStyle', () => {
   assert.match(scaled.code, /static TextStyle get headingH2 => TextStyle\(\s+fontFamily: 'Inter',\s+fontSize: 16.sp,/);
   assert.doesNotMatch(scaled.code, /const Text\(/);
 });
+
+test('a column screen keeps its app bar and composer in place while the messages scroll', () => {
+  const { code, stateful, actions } = dart(chatScreen(), { screen: true });
+  assert.equal(stateful, true);
+  const header = code.indexOf("'Support'");
+  const scroll = code.indexOf('Expanded(\n              child: LayoutBuilder(');
+  const field = code.indexOf('TextField(');
+  assert.ok(header > 0 && header < scroll && scroll < field, 'header, then the scrolling body, then the composer');
+  assert.match(code, /padding: EdgeInsets\.only\(bottom: MediaQuery\.viewInsetsOf\(context\)\.bottom\)/);
+  assert.match(code, /final _messageInput = TextEditingController\(\);/);
+  assert.match(code, /_messageInput\.dispose\(\);/);
+  assert.match(code, /decoration: const InputDecoration\.collapsed\(\s+hintText: 'Type a message',/);
+  assert.match(code, /textInputAction: TextInputAction\.send,/);
+  assert.match(code, /onSubmitted: \(value\) => widget\.onAction\?\.call\(ChatMessageInput\(value\)\)/);
+  assert.deepEqual(actions, [{ name: 'ChatMessageInput', payload: 'String' }]);
+});
+
+test('sections drawn in place stack in a column that grows, over a tab bar kept at the bottom', () => {
+  const { code } = dart(travelScreen(), { screen: true });
+  assert.match(code, /ConstrainedBox\(\s+constraints: BoxConstraints\(\s+minHeight: constraints\.hasBoundedHeight && constraints\.maxHeight > 600 \? constraints\.maxHeight : 600,/);
+  assert.match(code, /padding: const EdgeInsets\.fromLTRB\(0, 0, 0, 80\)/);
+  // The card tucked under the hero is pulled up over it, and the sections below move with it.
+  assert.equal((code.match(/offset: Offset\(0, -6\)/g) || []).length, 2);
+  assert.match(code, /Positioned\(\s+left: 0,\s+right: 0,\s+bottom: 0,/);
+  assert.ok(code.indexOf('bottom: 0,') > code.indexOf('SingleChildScrollView'), 'the tab bar is drawn over the page');
+  // Tab labels end in an ellipsis on a larger font.
+  assert.match(code, /'Home',[\s\S]*?softWrap: false,\s+overflow: TextOverflow\.ellipsis,/);
+});
+
+test('a selection group keeps its selected item in state; a carousel wider than its column scrolls sideways', () => {
+  const { code, actions } = dart(shopScreen(), { screen: true });
+  assert.match(code, /class _ShopState extends State<Shop> \{\n {2}int _selectedCategories = 0;/);
+  assert.match(code, /_selectedCategories == 1\n\s+\? Semantics\(/);
+  assert.match(code, /onTap: \(\) \{\n\s+setState\(\(\) => _selectedCategories = 1\);\n\s+widget\.onAction\?\.call\(ShopCategories\(1\)\);\n\s+\},/);
+  assert.match(code, /SingleChildScrollView\(\s+scrollDirection: Axis\.horizontal,/);
+  assert.match(code, /sealed class ShopAction \{/);
+  assert.match(code, /final class ShopCategories extends ShopAction \{\n {2}const ShopCategories\(this\.index\);\n {2}final int index;\n\}/);
+  assert.deepEqual(actions.map((a) => a.name), ['ShopSearchField', 'ShopCategories', 'ShopOffersForYou']);
+});
+

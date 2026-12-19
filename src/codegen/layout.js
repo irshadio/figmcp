@@ -1,4 +1,5 @@
 // Position, size, auto-layout and grid classes.
+import { visibleChildren } from './nodes.js';
 import { num, px, tw, withVar } from './util.js';
 
 const JUSTIFY = {
@@ -335,4 +336,27 @@ export function radiusClasses(node, grow = 0) {
   return ['tl', 'tr', 'br', 'bl']
     .map((k, i) => (corners[i].value ? `rounded-${k}-[${value(corners[i])}]` : null))
     .filter(Boolean);
+}
+
+/**
+ * Whether a child of [node] fills its height: a column child set to fill,
+ * a row child stretched across, a layer stretched on both edges, or the
+ * layout drawn inside a box (overflow, absolute children).
+ */
+export function fillsHeight(node) {
+  const kids = visibleChildren(node);
+  if (kids.some((c) => !inFlow(c, node))) return true;
+  return kids.some((c) => sizingOf(c, node, 'y') === 'FILL');
+}
+
+/** Whether [node]'s children overflow its box inside [padding] (top, right, bottom, left). */
+export function overflows(node, [top, right, bottom, left]) {
+  const flow = visibleChildren(node).filter((c) => inFlow(c, node));
+  const w = node.width - left - right;
+  const h = node.height - top - bottom;
+  if (flow.some((c) => c.width > w + 0.01 || c.height > h + 0.01)) return true;
+  const row = node.layoutMode === 'HORIZONTAL';
+  const gap = node.primaryAxisAlignItems === 'SPACE_BETWEEN' ? 0 : node.itemSpacing || 0;
+  const total = flow.reduce((t, c) => t + (row ? c.width : c.height), 0) + gap * Math.max(0, flow.length - 1);
+  return total > (row ? w : h) + 0.5;
 }

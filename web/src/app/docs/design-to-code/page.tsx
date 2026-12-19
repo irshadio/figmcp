@@ -8,14 +8,14 @@ export const metadata: Metadata = pageMeta({
   title: "Design to code",
   path: "/docs/design-to-code",
   description:
-    "Turn Figma frames into Flutter widgets, SwiftUI views, React + Tailwind components or HTML + Tailwind pages with your coding agent, with assets saved to your project and a screenshot to compare against.",
+    "Turn Figma frames into Flutter widgets, SwiftUI views, Jetpack Compose composables, React + Tailwind components or HTML + Tailwind pages with your coding agent, with assets saved to your project and a screenshot to compare against.",
 });
 
 export default function Page() {
   return (
     <>
       <h1>Design to code</h1>
-      <p className="text-lg text-muted">Turn a frame into Flutter, SwiftUI, React + Tailwind or HTML + Tailwind code.</p>
+      <p className="text-lg text-muted">Turn a frame into Flutter, SwiftUI, Jetpack Compose, React + Tailwind or HTML + Tailwind code.</p>
 
       <h2>Pick a frame</h2>
       <p>Select a frame in Figma and ask your agent:</p>
@@ -41,18 +41,19 @@ export default function Page() {
         and your conventions.
       </Callout>
 
-      <h2 id="framework">Flutter, SwiftUI, React or HTML</h2>
+      <h2 id="framework">Flutter, SwiftUI, Compose, React or HTML</h2>
       <p>The framework is chosen in this order:</p>
       <ol>
         <li>
           The <code>framework</code> argument, when the agent passes one (<code>flutter</code>, <code>swiftui</code>,{" "}
-          <code>react</code> or <code>html</code>).
+          <code>compose</code>, <code>react</code> or <code>html</code>).
         </li>
-        <li>The client&apos;s languages and frameworks (for example <code>dart</code>, <code>swift</code> or <code>html</code>).</li>
+        <li>The client&apos;s languages and frameworks (for example <code>dart</code>, <code>swift</code>, <code>kotlin</code> or <code>html</code>).</li>
         <li>The <code>FIGMA_LOCAL_MCP_FRAMEWORK</code> environment variable.</li>
         <li>
           The working directory: a <code>pubspec.yaml</code> means Flutter, a <code>Package.swift</code>,{" "}
-          <code>.xcodeproj</code> or <code>.xcworkspace</code> means SwiftUI, and an <code>index.html</code> without a{" "}
+          <code>.xcodeproj</code> or <code>.xcworkspace</code> means SwiftUI, a Gradle module with Compose turned on means
+          Jetpack Compose, and an <code>index.html</code> without a{" "}
           <code>package.json</code> means a static HTML site. Anything else gets React + Tailwind.
         </li>
       </ol>
@@ -127,6 +128,41 @@ export default function Page() {
       </p>
       <Code code="implement the selected Figma frame as a SwiftUI view" title="Prompt" copy={false} />
 
+      <h2 id="compose">Jetpack Compose</h2>
+      <p>
+        Start your agent in an Android project whose module builds with Compose (<code>compose = true</code>, the Compose
+        compiler plugin or the Compose BOM in its Gradle file) and Compose is picked automatically. The code needs Compose
+        1.9 or later (BOM 2025.08.00 or later).
+      </p>
+      <ul>
+        <li>
+          <strong>Layouts that adapt.</strong> Auto layout frames become <code>Row</code>, <code>Column</code> and{" "}
+          <code>FlowRow</code>; other frames are <code>Box</code>es placed by their constraints. Phone frames are screens
+          that scroll, keep pinned bars in place and leave room for the system bars with <code>WindowInsets</code>.
+        </li>
+        <li>
+          <strong>Data, not copies.</strong> Items built the same way are one loop over a private list of what differs
+          between them, ready to feed from your data.
+        </li>
+        <li>
+          <strong>Ready to wire up.</strong> Selection is state set to the design, text inputs take typing, and taps call{" "}
+          <code>onAction</code> with the screen&apos;s sealed action type. Tapped icons carry a{" "}
+          <code>contentDescription</code> for TalkBack.
+        </li>
+        <li>
+          <strong>Design tokens.</strong> Variables become <code>DesignTokens</code>, fonts <code>DesignFonts</code> and
+          text styles <code>AppTextStyles</code> in a shared <code>DesignSystem.kt</code>. Later screens get the
+          project&apos;s file back with only what it lacks added.
+        </li>
+      </ul>
+      <h3 id="compose-assets">Resources</h3>
+      <p>
+        SVGs are converted to vector drawables, image fills go to <code>drawable-nodpi</code> and rasterized layers to{" "}
+        <code>drawable-xhdpi</code>, named clear of the resources the module already has. Fonts are listed with the{" "}
+        <code>res/font</code> name each face takes. The agent can name another res folder with <code>assetsDir</code>.
+      </p>
+      <Code code="implement the selected Figma frame as a Jetpack Compose screen" title="Prompt" copy={false} />
+
       <h2 id="react">React + Tailwind</h2>
       <p>
         Every other project gets a React component with Tailwind classes: Next.js, Vite, Remix or plain React. Auto
@@ -186,6 +222,8 @@ export default function Page() {
       <p>
         Flutter code is analyzed and rendered with <code>flutter test</code>. SwiftUI code is compiled and rendered in
         the iOS simulator (Xcode needed), and the check can tap every button and render at other Dynamic Type sizes.
+        Compose code is compiled with Gradle and rendered with Paparazzi at the design size, no emulator needed (JDK
+        17 or later and the Android SDK).
       </p>
       <Code code="check my component against the Figma frame with verify_code" title="Prompt" copy={false} />
       <h3 id="coverage">What the check does not cover</h3>

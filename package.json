@@ -1,8 +1,8 @@
 {
   "name": "@irshad.io/figma-local-mcp",
-  "version": "1.8.2",
+  "version": "1.9.0",
   "mcpName": "io.github.irshadio/figmcp",
-  "description": "Local MCP server for Figma: a development plugin streams the open file over a localhost WebSocket, so design reads never touch the Figma API. Writes Flutter, SwiftUI, React or HTML reference code.",
+  "description": "Local MCP server for Figma: a development plugin streams the open file over a localhost WebSocket, so design reads never touch the Figma API. Writes Flutter, SwiftUI, Jetpack Compose, React or HTML reference code.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -12,6 +12,9 @@
     "design-to-code",
     "flutter",
     "swiftui",
+    "jetpack-compose",
+    "android",
+    "kotlin",
     "react",
     "tailwind",
     "html",
@@ -43,7 +46,7 @@
   },
   "scripts": {
     "start": "node bin/figma-local-mcp.js",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "visual-check": "node tools/visual-check.js",
     "flutter-check": "node tools/flutter-check.js",
     "prepublishOnly": "npm test"
